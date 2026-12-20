@@ -889,7 +889,12 @@ pub fn straight_rgba_to_pixmap(img: &RgbaImage) -> Option<Pixmap> {
     let mut pm = Pixmap::new(img.width(), img.height())?;
     let src = img.as_raw();
     let dst = pm.data_mut();
-    for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+    for (s, d) in src
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst.as_chunks_mut::<4>().0.iter_mut())
+    {
         let a = s[3];
         if a == 255 {
             d[0] = s[0];
@@ -918,7 +923,7 @@ pub fn pixmap_to_straight_rgba(pm: &Pixmap) -> RgbaImage {
     let h = pm.height();
     let mut out = RgbaImage::new(w, h);
     let src = pm.data();
-    for (idx, chunk) in src.chunks_exact(4).enumerate() {
+    for (idx, chunk) in src.as_chunks::<4>().0.iter().enumerate() {
         let a = chunk[3];
         let x = (idx as u32) % w;
         let y = (idx as u32) / w;

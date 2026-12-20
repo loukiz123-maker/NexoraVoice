@@ -201,6 +201,7 @@ pub struct LayerCacheKey {
 }
 
 impl LayerCacheKey {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         asset_id: String,
         crop: CropRect,

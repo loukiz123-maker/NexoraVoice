@@ -609,12 +609,12 @@ fn asset_store_snapshot_retain_and_memory_warning() {
     let mut assets = AssetStore::new();
     let id1 = assets.insert_new(RgbaImage::new(16, 16));
     let id2 = assets.insert_new(RgbaImage::new(16, 16));
-    let snap = assets.snapshot_for_ids(&[id1.clone()]);
+    let snap = assets.snapshot_for_ids(std::slice::from_ref(&id1));
     assert_eq!(snap.len(), 1);
     assert!(snap.contains(&id1));
     assert!(!snap.contains(&id2));
 
-    assets.retain_ids(&[id2.clone()]);
+    assets.retain_ids(std::slice::from_ref(&id2));
     assert_eq!(assets.len(), 1);
     assert!(assets.contains(&id2));
     assert!(assets.total_bytes() > 0);

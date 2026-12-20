@@ -27,11 +27,9 @@ pub fn draw_start_screen(app: &mut NexoraShotApp, ui: &mut egui::Ui) {
                     // Шапка с логотипом
                     ui.horizontal(|ui| {
                         if let Some(tex) = &app.logo_texture {
-                            ui.image(
-                                egui::Image::from_texture(egui::load::SizedTexture::from_handle(
-                                    tex,
-                                ))
-                                .fit_to_exact_size(Vec2::splat(60.0)),
+                            ui.add(
+                                egui::Image::from_texture(tex)
+                                    .fit_to_exact_size(Vec2::splat(60.0)),
                             );
                             ui.add_space(12.0);
                         }
@@ -204,7 +202,7 @@ pub fn draw_start_screen(app: &mut NexoraShotApp, ui: &mut egui::Ui) {
                                             Color32::from_rgb(20, 24, 33),
                                         );
                                         if let Some(tex) = thumb {
-                                            let [tw, th] = tex.size();
+                                            let [tw, th] = tex.resolution();
                                             let aspect =
                                                 (tw as f32 / th.max(1) as f32).max(0.1);
                                             let fit_w = rect.width().min(rect.height() * aspect);

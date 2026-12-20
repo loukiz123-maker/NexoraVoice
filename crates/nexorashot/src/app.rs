@@ -499,7 +499,7 @@ impl NexoraShotApp {
 
     pub fn save_current_project(&mut self, force_save_as: bool) {
         self.history.commit_gesture(&self.project);
-        let chosen = if !force_save_as {
+        if !force_save_as {
             if let Some(existing) = self.current_project_path.clone() {
                 // Для уже открытого .nxshot файла проекта перезаписываем с автоматической копией .bak
                 let rev = self.history.revision();
@@ -514,11 +514,7 @@ impl NexoraShotApp {
                 );
                 return;
             }
-            None
-        } else {
-            None
-        };
-        let _ = chosen;
+        }
 
         let default_name = format!("{}.{PROJECT_EXTENSION}", sanitize_filename(&self.project.name));
         if let Some(mut target) = rfd::FileDialog::new()
@@ -1021,7 +1017,7 @@ impl NexoraShotApp {
             return;
         }
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
-        egui::Modal::new(egui::Id::new("shortcuts_modal")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("shortcuts_modal")).show(ctx, |ui| {
             ui.set_min_width(420.0);
             ui.label(
                 RichText::new("Горячие клавиши")
@@ -1077,7 +1073,7 @@ impl NexoraShotApp {
         let mut keep_open = true;
         let mut create_project = false;
 
-        egui::Modal::new(egui::Id::new("new_project_modal")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("new_project_modal")).show(ctx, |ui| {
             ui.set_min_width(440.0);
             ui.label(
                 RichText::new("Новый проект")
@@ -1221,7 +1217,7 @@ impl NexoraShotApp {
         let mut keep_open = true;
         let mut apply = false;
 
-        egui::Modal::new(egui::Id::new("resize_canvas_modal")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("resize_canvas_modal")).show(ctx, |ui| {
             ui.set_min_width(360.0);
             ui.label(
                 RichText::new("Изменить размер холста")
@@ -1309,7 +1305,7 @@ impl NexoraShotApp {
         let mut keep_open = true;
         let mut run_export = false;
 
-        egui::Modal::new(egui::Id::new("export_modal")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("export_modal")).show(ctx, |ui| {
             ui.set_min_width(430.0);
             ui.label(
                 RichText::new("Экспорт изображения")
@@ -1459,7 +1455,7 @@ impl NexoraShotApp {
 
         let mut close = false;
         let mut confirm = false;
-        egui::Modal::new(egui::Id::new("delete_layer_modal")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("delete_layer_modal")).show(ctx, |ui| {
             ui.set_min_width(340.0);
             ui.label(
                 RichText::new("Удалить слой?")
@@ -1521,7 +1517,7 @@ impl NexoraShotApp {
 
         let mut close = false;
         let mut confirm = false;
-        egui::Modal::new(egui::Id::new("overwrite_modal")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("overwrite_modal")).show(ctx, |ui| {
             ui.set_min_width(380.0);
             ui.label(
                 RichText::new("Файл уже существует")
@@ -1595,7 +1591,7 @@ impl NexoraShotApp {
         };
         let mut choice: Option<u8> = None;
 
-        egui::Modal::new(egui::Id::new("unsaved_changes_modal")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("unsaved_changes_modal")).show(ctx, |ui| {
             ui.set_min_width(380.0);
             ui.label(
                 RichText::new("Есть несохранённые изменения")
@@ -1670,7 +1666,7 @@ impl NexoraShotApp {
         let mut close = false;
         let mut proceed = false;
 
-        egui::Modal::new(egui::Id::new("large_image_modal")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("large_image_modal")).show(ctx, |ui| {
             ui.set_min_width(400.0);
             ui.label(
                 RichText::new("Большое изображение")
@@ -1727,7 +1723,7 @@ impl NexoraShotApp {
             return;
         }
         let accent = if toast.is_error { DANGER } else { ACCENT_TEAL };
-        egui::Area::new(egui::Id::new("nexorashot_toast"))
+        egui::Area::new(egui::Id::unique("nexorashot_toast"))
             .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -40.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {

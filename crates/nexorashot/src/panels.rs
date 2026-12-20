@@ -28,9 +28,8 @@ pub fn draw_top_bar(app: &mut NexoraShotApp, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 // Логотип и название проекта
                 if let Some(tex) = &app.logo_texture {
-                    ui.image(
-                        egui::Image::from_texture(egui::load::SizedTexture::from_handle(tex))
-                            .fit_to_exact_size(Vec2::splat(26.0)),
+                    ui.add(
+                        egui::Image::from_texture(tex).fit_to_exact_size(Vec2::splat(26.0)),
                     );
                 }
                 ui.label(

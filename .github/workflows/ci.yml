@@ -89,9 +89,11 @@ jobs:
             tail -n 150 /tmp/release.log >> /tmp/ci-summary.txt || true
             exit 1
           fi
+          echo "=== release build OK ===" >> /tmp/ci-summary.txt
+          ls -lh target/release/nexorashot >> /tmp/ci-summary.txt || true
 
-      - name: Post failure summary as commit comment
-        if: failure()
+      - name: Post CI summary as commit comment
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

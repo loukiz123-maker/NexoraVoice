@@ -273,7 +273,7 @@ pub fn list_recovery_snapshots() -> Vec<RecoveryEntry> {
             }
         }
     }
-    found.sort_by(|a, b| b.updated_at_unix.cmp(&a.updated_at_unix));
+    found.sort_by_key(|a| std::cmp::Reverse(a.updated_at_unix));
     found
 }
 
