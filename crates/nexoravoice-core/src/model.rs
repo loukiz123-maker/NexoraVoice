@@ -64,7 +64,7 @@ pub struct EngineInfo {
     pub install_hint: &'static str,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VoiceInfo {
     /// Уникальный стабильный идентификатор (например, `espeak-ng:ru` или `piper:/path/to/model.onnx#0`).
     pub id: String,

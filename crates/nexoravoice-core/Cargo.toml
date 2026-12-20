@@ -9,4 +9,3 @@ description = "Headless local TTS engine integration, voice discovery, and WAV p
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-log.workspace = true

@@ -15,5 +15,4 @@ nexoravoice-core = { path = "../nexoravoice-core" }
 eframe.workspace = true
 rfd.workspace = true
 image.workspace = true
-log.workspace = true
 env_logger.workspace = true
