@@ -37,9 +37,7 @@ pub enum WorkerEvent {
         height: u32,
         saved_revision: u64,
     },
-    RecoverySaved {
-        path: PathBuf,
-    },
+    RecoverySaved,
     ImageExported(ExportSummary),
     ThumbnailReady {
         path: PathBuf,
@@ -55,7 +53,6 @@ pub enum WorkerEvent {
     PreviewRendered {
         seq: u64,
         image: RgbaImage,
-        scale: f32,
     },
 }
 
@@ -98,7 +95,7 @@ impl WorkerPool {
             match &ev {
                 WorkerEvent::PreviewRendered { .. }
                 | WorkerEvent::ThumbnailReady { .. }
-                | WorkerEvent::RecoverySaved { .. } => {}
+                | WorkerEvent::RecoverySaved => {}
                 _ => {
                     self.active_tasks = self.active_tasks.saturating_sub(1);
                     if self.active_tasks == 0 {
@@ -269,8 +266,8 @@ impl WorkerPool {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         thread::spawn(move || {
-            if let Ok(path) = save_recovery_snapshot(&project, &assets) {
-                let _ = tx.send(WorkerEvent::RecoverySaved { path });
+            if save_recovery_snapshot(&project, &assets).is_ok() {
+                let _ = tx.send(WorkerEvent::RecoverySaved);
                 ctx.request_repaint();
             }
         });
@@ -365,7 +362,7 @@ impl WorkerPool {
                 )
             };
             if let Ok(image) = rendered {
-                let _ = tx.send(WorkerEvent::PreviewRendered { seq, image, scale });
+                let _ = tx.send(WorkerEvent::PreviewRendered { seq, image });
                 ctx.request_repaint();
             }
         });

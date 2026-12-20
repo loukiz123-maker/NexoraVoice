@@ -167,7 +167,6 @@ pub enum PendingDirtyAction {
     GoToStart,
     OpenNewDialog,
     OpenImageDialog,
-    OpenProjectDialog,
     OpenSpecificPath(PathBuf),
 }
 

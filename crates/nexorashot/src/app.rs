@@ -345,10 +345,12 @@ impl NexoraShotApp {
             &self.project,
             self.selected_layer_id.clone(),
         );
-        let mut t = TextLayer::default();
-        t.font_size = (self.project.canvas_height as f32 * 0.09)
-            .clamp(24.0, 108.0)
-            .round();
+        let t = TextLayer {
+            font_size: (self.project.canvas_height as f32 * 0.09)
+                .clamp(24.0, 108.0)
+                .round(),
+            ..Default::default()
+        };
         let w = (self.project.canvas_width as f32 * 0.55).clamp(200.0, 900.0);
         let h = (t.font_size * 1.9).clamp(64.0, 260.0);
         let x = ((self.project.canvas_width as f32 - w) * 0.5).round();
@@ -719,7 +721,7 @@ impl NexoraShotApp {
                     };
                     self.show_info(msg, now);
                 }
-                WorkerEvent::RecoverySaved { path: _ } => {}
+                WorkerEvent::RecoverySaved => {}
                 WorkerEvent::ImageExported(summary) => {
                     let msg = format!(
                         "Экспорт готов: {}×{} пкс, {}, {}",
@@ -758,7 +760,7 @@ impl NexoraShotApp {
                     }
                     self.show_error(text, now);
                 }
-                WorkerEvent::PreviewRendered { seq, image, scale: _ } => {
+                WorkerEvent::PreviewRendered { seq, image } => {
                     self.preview_in_flight = false;
                     if seq >= self.preview_seq {
                         let ci = ColorImage::from_rgba_unmultiplied(
@@ -816,10 +818,8 @@ impl NexoraShotApp {
         let (hovered, dropped) = ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone()));
         self.is_file_hovered = hovered;
 
-        if dropped.is_empty() {
-            return;
-        }
-        for file in dropped {
+        // Обрабатываем первый перетащенный файл за раз для предсказуемости.
+        if let Some(file) = dropped.into_iter().next() {
             let path = file.path().to_path_buf();
             let ext = path
                 .extension()
@@ -833,7 +833,11 @@ impl NexoraShotApp {
 
             if path.exists() {
                 if ext.as_deref() == Some(PROJECT_EXTENSION) {
-                    self.worker.open_project(path, self.policy);
+                    if self.screen == Screen::Editor && self.is_dirty_or_pending() {
+                        self.pending_dirty_action = Some(PendingDirtyAction::OpenSpecificPath(path));
+                    } else {
+                        self.worker.open_project(path, self.policy);
+                    }
                 } else {
                     self.worker
                         .inspect_and_open_image(path, self.policy, intent, false);
@@ -842,8 +846,6 @@ impl NexoraShotApp {
                 self.worker
                     .open_image_from_bytes(path, bytes, self.policy, intent);
             }
-            // Обрабатываем первый перетащенный файл за раз для предсказуемости.
-            break;
         }
     }
 
@@ -1651,7 +1653,6 @@ impl NexoraShotApp {
                     }
                     PendingDirtyAction::OpenNewDialog => self.open_new_project_dialog(),
                     PendingDirtyAction::OpenImageDialog => self.pick_and_open_image_dialog(),
-                    PendingDirtyAction::OpenProjectDialog => self.pick_and_open_project_dialog(),
                     PendingDirtyAction::OpenSpecificPath(p) => self.open_path_auto(p),
                 }
             }

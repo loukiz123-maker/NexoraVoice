@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 pub fn draw_start_screen(app: &mut NexoraShotApp, ui: &mut egui::Ui) {
     let available = ui.available_size();
-    let max_content_w = available.x.min(1040.0).max(360.0);
+    let max_content_w = available.x.clamp(360.0, 1040.0);
 
     ScrollArea::vertical()
         .auto_shrink([false, false])

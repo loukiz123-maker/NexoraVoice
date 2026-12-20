@@ -434,12 +434,10 @@ fn handle_select_interaction(
         }
     }
 
-    if response.drag_stopped() {
-        if app.layer_drag.take().is_some() {
-            app.history.commit_gesture(&app.project);
-            app.mark_canvas_dirty();
-            app.schedule_recovery_snapshot();
-        }
+    if response.drag_stopped() && app.layer_drag.take().is_some() {
+        app.history.commit_gesture(&app.project);
+        app.mark_canvas_dirty();
+        app.schedule_recovery_snapshot();
     }
 
     if response.clicked() {
@@ -738,9 +736,13 @@ fn create_layer_from_drag(app: &mut NexoraShotApp, tool: Tool, a: Pos2, b: Pos2)
         Tool::Text => {
             let box_w = if dist > 20.0 { w.max(120.0) } else { 420.0 };
             let box_h = if dist > 20.0 { h.max(60.0) } else { 110.0 };
-            let mut text = TextLayer::default();
-            text.font_family = nexorashot_core::DEFAULT_FONT_FAMILY.to_string();
-            text.font_size = (app.project.canvas_height as f32 * 0.085).clamp(24.0, 96.0).round();
+            let text = TextLayer {
+                font_family: nexorashot_core::DEFAULT_FONT_FAMILY.to_string(),
+                font_size: (app.project.canvas_height as f32 * 0.085)
+                    .clamp(24.0, 96.0)
+                    .round(),
+                ..Default::default()
+            };
             let count = app.project.layers.len() + 1;
             Layer::new(
                 format!("Текст {count}"),
