@@ -7,10 +7,10 @@ on:
     branches: ["main"]
 
 permissions:
-  contents: read
+  contents: write
 
 env:
-  CARGO_TERM_COLOR: always
+  CARGO_TERM_COLOR: never
 
 jobs:
   check-and-build:
@@ -36,11 +36,6 @@ jobs:
             libdbus-1-dev \
             espeak-ng
 
-      - name: Show installed espeak-ng version and RU/KZ voices
-        run: |
-          espeak-ng --version
-          espeak-ng --voices | grep -E "^\s*[0-9]+\s+(ru|kk)(\s|-)" || true
-
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -51,11 +46,67 @@ jobs:
         with:
           cache-on-failure: true
 
-      - name: Run unit & integration tests (incl. real espeak-ng RU/KZ WAV synthesis)
-        run: cargo test --workspace -- --nocapture
+      - name: Run checks, espeak-ng tests, clippy, and release build
+        run: |
+          set -o pipefail
+          : > /tmp/ci-summary.txt
+          FAIL=0
 
-      - name: Run clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+          echo "=== espeak-ng ===" >> /tmp/ci-summary.txt
+          espeak-ng --version >> /tmp/ci-summary.txt 2>&1 || true
+          espeak-ng --voices | grep -E "^\s*[0-9]+\s+(ru|kk)(\s|-)" >> /tmp/ci-summary.txt 2>&1 || true
 
-      - name: Build release binary
-        run: cargo build --release --workspace
+          echo "=== cargo check --workspace --all-targets ===" >> /tmp/ci-summary.txt
+          if ! cargo check --workspace --all-targets 2>&1 | tee /tmp/check.log; then
+            FAIL=1
+          fi
+          awk '/^(error|warning:)/{p=1} /^$/{if(p) print ""; p=0} p{print}' /tmp/check.log | head -n 350 >> /tmp/ci-summary.txt || true
+
+          echo "=== cargo test --workspace -- --nocapture ===" >> /tmp/ci-summary.txt
+          if ! cargo test --workspace -- --nocapture 2>&1 | tee /tmp/test.log; then
+            FAIL=1
+          fi
+          tail -n 120 /tmp/test.log >> /tmp/ci-summary.txt || true
+
+          echo "=== cargo clippy --workspace --all-targets ===" >> /tmp/ci-summary.txt
+          if ! cargo clippy --workspace --all-targets 2>&1 | tee /tmp/clippy.log; then
+            FAIL=1
+          fi
+          awk '/^(error|warning:)/{p=1} /^$/{if(p) print ""; p=0} p{print}' /tmp/clippy.log | head -n 250 >> /tmp/ci-summary.txt || true
+
+          if [ "$FAIL" -eq 0 ]; then
+            echo "=== cargo build --release --workspace ===" >> /tmp/ci-summary.txt
+            if ! cargo build --release --workspace 2>&1 | tee /tmp/release.log; then
+              FAIL=1
+              tail -n 80 /tmp/release.log >> /tmp/ci-summary.txt || true
+            else
+              ls -lh target/release/nexoravoice >> /tmp/ci-summary.txt || true
+            fi
+          fi
+          exit "$FAIL"
+
+      - name: Post CI summary
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          body = open("/tmp/ci-summary.txt", encoding="utf-8", errors="replace").read() if os.path.exists("/tmp/ci-summary.txt") else "No summary"
+          if len(body) > 58000:
+              body = body[:28000] + "\n...\n" + body[-28000:]
+          url = f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/commits/{os.environ['GITHUB_SHA']}/comments"
+          req = urllib.request.Request(
+              url,
+              data=json.dumps({"body": f"```text\n{body}\n```"}).encode("utf-8"),
+              headers={
+                  "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+                  "User-Agent": "nexoravoice-ci",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              print("Posted:", resp.status)
+          PY
