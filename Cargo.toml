@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/nexorashot-core",
-    "crates/nexorashot",
+    "crates/nexoravoice-core",
+    "crates/nexoravoice",
 ]
 
 [workspace.package]
@@ -10,10 +10,15 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
+authors = ["NexoraVoice Contributors"]
 
 [workspace.dependencies]
-nexorashot-core = { path = "crates/nexorashot-core" }
-ab_glyph = "0.2.33"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+log = "0.4"
+env_logger = "0.11"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal", "wayland"] }
 eframe = { version = "0.38.1", default-features = false, features = [
     "accesskit",
     "clipboard",
@@ -24,22 +29,9 @@ eframe = { version = "0.38.1", default-features = false, features = [
     "wayland",
     "x11",
 ] }
-env_logger = "0.11"
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
-log = "0.4"
-rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal", "wayland"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
-ttf-parser = "0.25.1"
-uuid = { version = "1", features = ["v4", "serde"] }
-zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [profile.release]
 opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
-
-[profile.dev.package."*"]
-opt-level = 2

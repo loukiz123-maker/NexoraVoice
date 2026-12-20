@@ -1,0 +1,12 @@
+[package]
+name = "nexoravoice-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Headless local TTS engine integration, voice discovery, and WAV processing library for NexoraVoice"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true

@@ -1,51 +1,45 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Локальная установка NexoraVoice в ~/.local (не требует root и не трогает пользовательские данные).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PREFIX="${HOME}/.local"
 BIN_DIR="${PREFIX}/bin"
-APPS_DIR="${XDG_DATA_HOME:-${PREFIX}/share}/applications"
-ICONS_DIR="${XDG_DATA_HOME:-${PREFIX}/share}/icons/hicolor"
-MIME_DIR="${XDG_DATA_HOME:-${PREFIX}/share}/mime"
+APP_DIR="${PREFIX}/share/applications"
+ICON_DIR="${PREFIX}/share/icons/hicolor"
 
-BIN_SRC="${ROOT_DIR}/target/release/nexorashot"
+BIN_SRC="${REPO_ROOT}/target/release/nexoravoice"
 if [[ ! -x "${BIN_SRC}" ]]; then
-  echo "Бинарный файл не найден: ${BIN_SRC}"
-  echo "Сначала выполните сборку: cargo build --release"
+  echo "Ошибка: релизный бинарник не найден (${BIN_SRC})." >&2
+  echo "Сначала выполните: cargo build --release --workspace" >&2
   exit 1
 fi
 
-echo "Установка NexoraShot в ${PREFIX} (без удаления пользовательских данных)..."
-mkdir -p "${BIN_DIR}" "${APPS_DIR}" "${MIME_DIR}/packages"
-
-install -m 0755 "${BIN_SRC}" "${BIN_DIR}/nexorashot"
-install -m 0644 "${SCRIPT_DIR}/nexorashot.desktop" "${APPS_DIR}/nexorashot.desktop"
-install -m 0644 "${SCRIPT_DIR}/nexorashot-mime.xml" "${MIME_DIR}/packages/nexorashot-mime.xml"
+install -d "${BIN_DIR}" "${APP_DIR}" "${ICON_DIR}/scalable/apps"
+install -m 755 "${BIN_SRC}" "${BIN_DIR}/nexoravoice"
+install -m 644 "${SCRIPT_DIR}/nexoravoice.desktop" "${APP_DIR}/nexoravoice.desktop"
+install -m 644 "${REPO_ROOT}/assets/icons/nexoravoice.svg" "${ICON_DIR}/scalable/apps/nexoravoice.svg"
 
 for size in 16 32 48 64 128 256 512; do
-  mkdir -p "${ICONS_DIR}/${size}x${size}/apps"
-  install -m 0644 \
-    "${ROOT_DIR}/assets/icons/hicolor/${size}x${size}/apps/nexorashot.png" \
-    "${ICONS_DIR}/${size}x${size}/apps/nexorashot.png"
+  SRC="${REPO_ROOT}/assets/icons/hicolor/${size}x${size}/apps/nexoravoice.png"
+  if [[ -f "${SRC}" ]]; then
+    install -d "${ICON_DIR}/${size}x${size}/apps"
+    install -m 644 "${SRC}" "${ICON_DIR}/${size}x${size}/apps/nexoravoice.png"
+  fi
 done
 
-mkdir -p "${ICONS_DIR}/scalable/apps"
-install -m 0644 "${ROOT_DIR}/assets/icons/nexorashot.svg" "${ICONS_DIR}/scalable/apps/nexorashot.svg"
-
 if command -v update-desktop-database >/dev/null 2>&1; then
-  update-desktop-database "${APPS_DIR}" || true
-fi
-if command -v update-mime-database >/dev/null 2>&1; then
-  update-mime-database "${MIME_DIR}" || true
+  update-desktop-database "${APP_DIR}" || true
 fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-  gtk-update-icon-cache -f -t "${ICONS_DIR}" >/dev/null 2>&1 || true
+  gtk-update-icon-cache -f -t "${ICON_DIR}" || true
 fi
 if command -v kbuildsycoca6 >/dev/null 2>&1; then
   kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
 fi
 
-echo "Готово!"
-echo "Убедитесь, что ${BIN_DIR} добавлен в PATH."
-echo "Настройки (~/.config/nexorashot), резервные копии (~/.local/share/nexorashot) и проекты не затрагиваются при обновлении."
+echo "NexoraVoice установлен в ${BIN_DIR}/nexoravoice"
+echo "Ярлык KDE добавлен в ${APP_DIR}/nexoravoice.desktop"
+echo "Примечание: убедитесь, что ${BIN_DIR} есть в PATH."
+echo "Для локального синтеза установите espeak-ng и/или piper-tts (см. README.md)."
