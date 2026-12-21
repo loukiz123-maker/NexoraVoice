@@ -19,6 +19,34 @@ fi
 install -d "${BIN_DIR}" "${APP_DIR}" "${ICON_DIR}/scalable/apps"
 install -m 755 "${BIN_SRC}" "${BIN_DIR}/nexoravoice"
 install -m 644 "${SCRIPT_DIR}/nexoravoice.desktop" "${APP_DIR}/nexoravoice.desktop"
+# Подставляем полный путь к бинарнику, чтобы ярлык KDE работал,
+# даже если ~/.local/bin отсутствует в PATH графической сессии.
+BIN_EXEC="${BIN_DIR}/nexoravoice"
+if [[ "${BIN_EXEC}" == *" "* ]]; then
+  ESCAPED_EXEC="\"${BIN_EXEC//\"/\\\"}\""
+else
+  ESCAPED_EXEC="${BIN_EXEC}"
+fi
+python3 - "${APP_DIR}/nexoravoice.desktop" "${ESCAPED_EXEC}" "${BIN_EXEC}" <<'PY'
+import sys
+desktop_path, escaped_exec, raw_exec = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(desktop_path, "r", encoding="utf-8") as f:
+    lines = f.read().splitlines()
+out = []
+has_try_exec = False
+for line in lines:
+    if line.startswith("Exec="):
+        out.append(f"Exec={escaped_exec} %f")
+    elif line.startswith("TryExec="):
+        out.append(f"TryExec={raw_exec}")
+        has_try_exec = True
+    else:
+        out.append(line)
+if not has_try_exec:
+    out.append(f"TryExec={raw_exec}")
+with open(desktop_path, "w", encoding="utf-8") as f:
+    f.write("\n".join(out) + "\n")
+PY
 install -m 644 "${REPO_ROOT}/assets/icons/nexoravoice.svg" "${ICON_DIR}/scalable/apps/nexoravoice.svg"
 
 for size in 16 32 48 64 128 256 512; do

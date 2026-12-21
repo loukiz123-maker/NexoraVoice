@@ -3,9 +3,20 @@ mod theme;
 mod worker;
 
 use eframe::egui;
+use nexoravoice_core::{
+    detect_player, discover_engines, discover_voices, format_bytes_ru, format_duration_ru,
+    load_config, save_wav_atomic, synthesize, SynthesisRequest, TargetSampleRate, VoiceError,
+};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/nexoravoice-128.png");
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+enum StartupMode {
+    Gui(Option<PathBuf>),
+    Exit(i32),
+}
 
 fn load_app_icon() -> Option<egui::IconData> {
     let img = image::load_from_memory_with_format(APP_ICON_PNG, image::ImageFormat::Png)
@@ -19,14 +30,276 @@ fn load_app_icon() -> Option<egui::IconData> {
     })
 }
 
-fn parse_startup_text_file() -> Option<PathBuf> {
-    let arg = std::env::args_os().nth(1)?;
-    let s = arg.to_string_lossy();
-    if let Some(stripped) = s.strip_prefix("file://") {
-        let decoded = percent_decode_path(stripped);
-        Some(PathBuf::from(decoded))
+fn print_help() {
+    println!(
+        "NexoraVoice {APP_VERSION} — локальное озвучивание текста на Rust (100% офлайн)\n\
+         \n\
+         Использование:\n\
+           nexoravoice [файл.txt | file:///путь/к/файлу.txt]\n\
+           nexoravoice --check-engines\n\
+           nexoravoice --synthesize --text \"Привет\" --out out.wav [параметры]\n\
+           nexoravoice --version\n\
+           nexoravoice --help\n\
+         \n\
+         Параметры --synthesize:\n\
+           --text <строка>              Текст для озвучивания (UTF-8)\n\
+           --out <путь.wav>             Путь выходного файла PCM 16-bit WAV\n\
+           --voice <id>                 Идентификатор голоса (например, espeak-ng:ru или espeak-ng:kk)\n\
+           --speed <0.5..2.0>           Скорость речи (по умолчанию 1.0)\n\
+           --volume <0.0..2.0>          Громкость (по умолчанию 1.0)\n\
+           --pitch <0..99>              Высота тона для espeak-ng (по умолчанию 50)\n\
+           --normalize                  Нормализовать пиковый уровень до −1.0 dBFS\n\
+           --sample-rate <native|44100|48000>\n\
+                                        Целевая частота выходного WAV (по умолчанию native)\n\
+           --force                      Разрешить перезапись существующего файла"
+    );
+}
+
+fn run_check_engines() -> i32 {
+    let cfg = load_config();
+    let engines = discover_engines(&cfg.custom_piper_dirs);
+    let voices = discover_voices(&cfg.custom_piper_dirs);
+    let player = detect_player();
+
+    println!("NexoraVoice {APP_VERSION} — локальная диагностика (без сети)");
+    for e in &engines {
+        let state = if e.installed { "установлен" } else { "не найден" };
+        let ver = e.version.as_deref().unwrap_or("—");
+        println!(
+            "- {}: {state} | версия: {ver} | голосов: {} | {}",
+            e.kind.display_name(),
+            e.voice_count,
+            e.status_note
+        );
+    }
+    let ru_count = voices.iter().filter(|v| v.lang_short == "ru").count();
+    let kk_count = voices.iter().filter(|v| v.lang_short == "kk").count();
+    println!(
+        "Всего найдено голосов: {} (русский ru: {ru_count}, казахский kk: {kk_count})",
+        voices.len()
+    );
+    match player {
+        Some(p) => println!("Аудиоплеер: {} ({})", p.kind.name(), p.path.display()),
+        None => println!("Аудиоплеер: не найден (сохранение WAV доступно)"),
+    }
+    0
+}
+
+fn run_cli_synthesize(args: &[String]) -> i32 {
+    let mut text: Option<String> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut voice_id: Option<String> = None;
+    let mut speed: f32 = 1.0;
+    let mut volume: f32 = 1.0;
+    let mut pitch: u8 = 50;
+    let mut normalize_peak = false;
+    let mut target_sample_rate = TargetSampleRate::Native;
+    let mut force = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        let next_val = |idx: usize| -> Result<&String, String> {
+            args.get(idx + 1)
+                .ok_or_else(|| format!("Ожидалось значение после флага {flag}"))
+        };
+        match flag {
+            "--text" => match next_val(i) {
+                Ok(v) => {
+                    text = Some(v.clone());
+                    i += 2;
+                }
+                Err(e) => {
+                    eprintln!("Ошибка: {e}");
+                    return 2;
+                }
+            },
+            "--out" => match next_val(i) {
+                Ok(v) => {
+                    out_path = Some(PathBuf::from(v));
+                    i += 2;
+                }
+                Err(e) => {
+                    eprintln!("Ошибка: {e}");
+                    return 2;
+                }
+            },
+            "--voice" => match next_val(i) {
+                Ok(v) => {
+                    voice_id = Some(v.clone());
+                    i += 2;
+                }
+                Err(e) => {
+                    eprintln!("Ошибка: {e}");
+                    return 2;
+                }
+            },
+            "--speed" => match next_val(i).and_then(|v| {
+                v.parse::<f32>()
+                    .map_err(|_| format!("Некорректное значение --speed: {v}"))
+            }) {
+                Ok(v) => {
+                    speed = v;
+                    i += 2;
+                }
+                Err(e) => {
+                    eprintln!("Ошибка: {e}");
+                    return 2;
+                }
+            },
+            "--volume" => match next_val(i).and_then(|v| {
+                v.parse::<f32>()
+                    .map_err(|_| format!("Некорректное значение --volume: {v}"))
+            }) {
+                Ok(v) => {
+                    volume = v;
+                    i += 2;
+                }
+                Err(e) => {
+                    eprintln!("Ошибка: {e}");
+                    return 2;
+                }
+            },
+            "--pitch" => match next_val(i).and_then(|v| {
+                v.parse::<u8>()
+                    .map_err(|_| format!("Некорректное значение --pitch: {v}"))
+            }) {
+                Ok(v) => {
+                    pitch = v;
+                    i += 2;
+                }
+                Err(e) => {
+                    eprintln!("Ошибка: {e}");
+                    return 2;
+                }
+            },
+            "--sample-rate" => match next_val(i).map(String::as_str) {
+                Ok("native") => {
+                    target_sample_rate = TargetSampleRate::Native;
+                    i += 2;
+                }
+                Ok("44100") => {
+                    target_sample_rate = TargetSampleRate::Hz44100;
+                    i += 2;
+                }
+                Ok("48000") => {
+                    target_sample_rate = TargetSampleRate::Hz48000;
+                    i += 2;
+                }
+                Ok(other) => {
+                    eprintln!("Ошибка: недопустимая частота --sample-rate: {other} (доступно: native, 44100, 48000)");
+                    return 2;
+                }
+                Err(e) => {
+                    eprintln!("Ошибка: {e}");
+                    return 2;
+                }
+            },
+            "--normalize" => {
+                normalize_peak = true;
+                i += 1;
+            }
+            "--force" => {
+                force = true;
+                i += 1;
+            }
+            other => {
+                eprintln!("Ошибка: неизвестный параметр {other}");
+                return 2;
+            }
+        }
+    }
+
+    let Some(text) = text else {
+        eprintln!("Ошибка: не передан обязательный параметр --text");
+        return 2;
+    };
+    let Some(out_path) = out_path else {
+        eprintln!("Ошибка: не передан обязательный параметр --out");
+        return 2;
+    };
+
+    let cfg = load_config();
+    let voices = discover_voices(&cfg.custom_piper_dirs);
+    let voice = match voice_id {
+        Some(ref id) => voices.iter().find(|v| v.id == *id).cloned(),
+        None => voices
+            .iter()
+            .find(|v| v.lang_short == "ru")
+            .or_else(|| voices.iter().find(|v| v.lang_short == "kk"))
+            .or_else(|| voices.first())
+            .cloned(),
+    };
+    let Some(voice) = voice else {
+        let missing = voice_id.unwrap_or_else(|| "авто".to_string());
+        eprintln!("Ошибка: {}", VoiceError::VoiceNotFound(missing));
+        return 1;
+    };
+
+    let req = SynthesisRequest {
+        text,
+        voice,
+        speed,
+        volume,
+        pitch,
+        normalize_peak,
+        target_sample_rate,
+    };
+    let cancel = AtomicBool::new(false);
+    let audio = match synthesize(&req, &cancel) {
+        Ok(a) => a,
+        Err(err) => {
+            eprintln!("Ошибка синтеза: {err}");
+            return 1;
+        }
+    };
+    if let Err(err) = save_wav_atomic(&out_path, &audio.wav_bytes, force) {
+        eprintln!("Ошибка сохранения: {err}");
+        return 1;
+    }
+    println!(
+        "Сохранено: {} | {} | {} Гц | {} | пик {:.1} dBFS",
+        out_path.display(),
+        format_duration_ru(audio.stats.duration_secs),
+        audio.stats.sample_rate,
+        format_bytes_ru(audio.stats.file_bytes),
+        audio.stats.peak_dbfs
+    );
+    0
+}
+
+fn parse_startup_mode() -> StartupMode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(first) = args.first() else {
+        return StartupMode::Gui(None);
+    };
+    match first.as_str() {
+        "-h" | "--help" => {
+            print_help();
+            StartupMode::Exit(0)
+        }
+        "-V" | "--version" => {
+            println!("NexoraVoice {APP_VERSION}");
+            StartupMode::Exit(0)
+        }
+        "--check-engines" => StartupMode::Exit(run_check_engines()),
+        "--synthesize" => StartupMode::Exit(run_cli_synthesize(&args[1..])),
+        other if other.starts_with('-') => {
+            eprintln!("Неизвестный флаг: {other}. Запустите с --help для справки.");
+            StartupMode::Exit(2)
+        }
+        raw => StartupMode::Gui(Some(parse_file_uri_or_path(raw))),
+    }
+}
+
+fn parse_file_uri_or_path(raw: &str) -> PathBuf {
+    if let Some(stripped) = raw
+        .strip_prefix("file://localhost")
+        .or_else(|| raw.strip_prefix("file://"))
+    {
+        PathBuf::from(percent_decode_path(stripped))
     } else {
-        Some(PathBuf::from(arg))
+        PathBuf::from(raw)
     }
 }
 
@@ -60,6 +333,11 @@ fn hex_val(b: u8) -> Option<u8> {
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
+    let startup_file = match parse_startup_mode() {
+        StartupMode::Gui(file) => file,
+        StartupMode::Exit(code) => std::process::exit(code),
+    };
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("NexoraVoice — локальное озвучивание текста")
         .with_app_id("nexoravoice")
@@ -70,7 +348,6 @@ fn main() -> eframe::Result {
         viewport = viewport.with_icon(icon);
     }
 
-    let startup_file = parse_startup_text_file();
     let native_options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Glow,

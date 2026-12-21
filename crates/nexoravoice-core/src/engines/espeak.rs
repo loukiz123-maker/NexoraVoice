@@ -4,8 +4,10 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static ESPEAK_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub fn find_binary() -> Option<PathBuf> {
     which_in_path("espeak-ng")
@@ -174,6 +176,9 @@ pub fn parse_voices_table(output: &str) -> Vec<VoiceInfo> {
 }
 
 pub fn synthesize_raw_wav(req: &SynthesisRequest, cancel: &AtomicBool) -> VoiceResult<Vec<u8>> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(VoiceError::Cancelled);
+    }
     let bin = find_binary().ok_or(VoiceError::EngineNotInstalled {
         engine: EngineKind::EspeakNg.display_name(),
         hint: EngineKind::EspeakNg.install_hint_cachyos(),
@@ -183,9 +188,16 @@ pub fn synthesize_raw_wav(req: &SynthesisRequest, cancel: &AtomicBool) -> VoiceR
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
+    let seq = ESPEAK_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_dir = std::env::temp_dir();
-    let txt_path = tmp_dir.join(format!("nexoravoice-in-{}-{stamp}.txt", std::process::id()));
-    let wav_path = tmp_dir.join(format!("nexoravoice-out-{}-{stamp}.wav", std::process::id()));
+    let txt_path = tmp_dir.join(format!(
+        "nexoravoice-in-{}-{stamp}-{seq}.txt",
+        std::process::id()
+    ));
+    let wav_path = tmp_dir.join(format!(
+        "nexoravoice-out-{}-{stamp}-{seq}.wav",
+        std::process::id()
+    ));
 
     fs::write(&txt_path, req.text.as_bytes()).map_err(|e| VoiceError::Io {
         context: "Не удалось создать временный текстовый файл".to_string(),

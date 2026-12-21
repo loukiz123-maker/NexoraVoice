@@ -3,6 +3,9 @@ use crate::model::AudioStats;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_WAV_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone)]
 pub struct DecodedWav {
@@ -365,8 +368,9 @@ pub fn save_wav_atomic(path: &Path, wav_bytes: &[u8], allow_overwrite: bool) -> 
         message: e.to_string(),
     })?;
 
+    let seq = TEMP_WAV_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_name = format!(
-        ".nexoravoice-tmp-{}-{}.wav",
+        ".nexoravoice-tmp-{}-{}-{seq}.wav",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

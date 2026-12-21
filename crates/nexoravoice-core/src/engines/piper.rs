@@ -8,8 +8,10 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static PIPER_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone)]
 pub enum PiperCommand {
@@ -385,13 +387,19 @@ fn parse_piper_model(model_path: &Path, config_path: &Path) -> VoiceResult<Vec<V
 }
 
 fn read_model_card_license(model_path: &Path) -> String {
-    let candidates = [
-        PathBuf::from(format!("{}.MODEL_CARD", model_path.display())),
-        model_path
-            .parent()
-            .map(|p| p.join("MODEL_CARD"))
-            .unwrap_or_default(),
-    ];
+    let stem = model_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let parent = model_path.parent();
+    let mut candidates = vec![PathBuf::from(format!("{}.MODEL_CARD", model_path.display()))];
+    if let Some(dir) = parent {
+        if !stem.is_empty() {
+            candidates.push(dir.join(format!("{stem}.MODEL_CARD")));
+        }
+        candidates.push(dir.join("MODEL_CARD"));
+        candidates.push(dir.join("MODEL_CARD.txt"));
+    }
     for card in candidates {
         if !card.is_file() {
             continue;
@@ -467,8 +475,9 @@ pub fn synthesize_raw_wav_with_command(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
+    let seq = PIPER_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let wav_path = std::env::temp_dir().join(format!(
-        "nexoravoice-piper-{}-{stamp}.wav",
+        "nexoravoice-piper-{}-{stamp}-{seq}.wav",
         std::process::id()
     ));
 

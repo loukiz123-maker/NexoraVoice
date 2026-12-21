@@ -47,13 +47,14 @@ pub struct NexoraVoiceApp {
     /// Ключ базовых параметров синтеза (без громкости/нормализации/частоты,
     /// так как они мгновенно пересчитываются локально из `raw_decoded`).
     last_synth_key: Option<SynthKey>,
+    active_synth_key: Option<(u64, SynthKey)>,
     last_audio: Option<SynthesizedAudio>,
     last_saved_path: Option<PathBuf>,
     playback: Option<PlaybackHandle>,
     active_player_name: Option<String>,
 
     status_message: Option<(String, bool)>,
-    pending_overwrite_path: Option<PathBuf>,
+    pending_overwrite: Option<(PathBuf, Vec<u8>)>,
     show_info_modal: bool,
     config_dirty: bool,
 }
@@ -113,12 +114,13 @@ impl NexoraVoiceApp {
             favorites_only: false,
             voice_search: String::new(),
             last_synth_key: None,
+            active_synth_key: None,
             last_audio: None,
             last_saved_path: None,
             playback: None,
             active_player_name: None,
             status_message: None,
-            pending_overwrite_path: None,
+            pending_overwrite: None,
             show_info_modal: false,
             config_dirty: false,
         };
@@ -135,7 +137,7 @@ impl NexoraVoiceApp {
     }
 
     fn is_busy(&self) -> bool {
-        self.worker.busy_label.is_some()
+        self.worker.busy_label().is_some()
     }
 
     fn is_playing(&mut self) -> bool {
@@ -154,6 +156,7 @@ impl NexoraVoiceApp {
 
     fn stop_all(&mut self) {
         self.worker.cancel_synthesis();
+        self.active_synth_key = None;
         if let Some(handle) = self.playback.take() {
             handle.stop();
         }
@@ -193,6 +196,7 @@ impl NexoraVoiceApp {
             self.config.favorite_voices.push(voice_id.to_string());
         }
         self.config_dirty = true;
+        self.persist_config_if_dirty();
     }
 
     fn start_listen(&mut self) {
@@ -228,7 +232,8 @@ impl NexoraVoiceApp {
             target_sample_rate: self.target_sample_rate,
         };
         self.status_message = None;
-        self.worker.synthesize_async(req, AfterSynthesis::Play);
+        let job_id = self.worker.synthesize_async(req, AfterSynthesis::Play);
+        self.active_synth_key = Some((job_id, key));
     }
 
     fn start_save_audio(&mut self) {
@@ -257,8 +262,10 @@ impl NexoraVoiceApp {
             target_sample_rate: self.target_sample_rate,
         };
         self.status_message = None;
-        self.worker
+        let job_id = self
+            .worker
             .synthesize_async(req, AfterSynthesis::SavePrompt);
+        self.active_synth_key = Some((job_id, key));
     }
 
     fn play_wav_bytes(&mut self, wav_bytes: &[u8]) {
@@ -367,6 +374,7 @@ impl NexoraVoiceApp {
             if !self.config.custom_piper_dirs.contains(&p) {
                 self.config.custom_piper_dirs.push(p);
                 self.config_dirty = true;
+                self.persist_config_if_dirty();
             }
             self.worker.discover_async(self.config.custom_piper_dirs.clone());
         }
@@ -425,31 +433,57 @@ impl NexoraVoiceApp {
                         self.set_error(
                             "Не найдено ни одного установленного локального голоса. Установите espeak-ng или Piper (см. «Справка / Установка»).",
                         );
+                    } else if self
+                        .status_message
+                        .as_ref()
+                        .is_some_and(|(msg, is_err)| {
+                            *is_err && msg.starts_with("Не найдено ни одного установленного")
+                        })
+                    {
+                        self.status_message = None;
                     }
                 }
-                WorkerEvent::SynthesisDone { audio, after } => {
-                    let key = self.current_synth_key();
+                WorkerEvent::SynthesisDone {
+                    job_id,
+                    audio,
+                    after,
+                } => {
+                    let submitted_key = self
+                        .active_synth_key
+                        .take()
+                        .and_then(|(id, key)| if id == job_id { Some(key) } else { None });
                     let bytes = audio.wav_bytes.clone();
                     let dur = audio.stats.duration_secs;
-                    self.last_synth_key = key;
+                    self.last_synth_key = submitted_key;
                     self.last_audio = Some(audio);
                     match after {
                         AfterSynthesis::Play => self.play_wav_bytes(&bytes),
                         AfterSynthesis::SavePrompt => {
                             self.status_message = Some((
-                                format!("Аудио готово ({}). Выберите путь сохранения.", format_duration_ru(dur)),
+                                format!(
+                                    "Аудио готово ({}). Выберите путь сохранения.",
+                                    format_duration_ru(dur)
+                                ),
                                 false,
                             ));
                             self.prompt_save_wav_dialog();
                         }
                     }
                 }
-                WorkerEvent::SynthesisFailed(err) => {
-                    let is_cancel = matches!(err, nexoravoice_core::VoiceError::Cancelled);
-                    self.status_message = Some((err.to_string(), !is_cancel));
+                WorkerEvent::SynthesisFailed { job_id, error } => {
+                    if self
+                        .active_synth_key
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == job_id)
+                    {
+                        self.active_synth_key = None;
+                    }
+                    let is_cancel = matches!(error, nexoravoice_core::VoiceError::Cancelled);
+                    self.status_message = Some((error.to_string(), !is_cancel));
                 }
                 WorkerEvent::Saved { path, bytes } => {
                     self.last_saved_path = Some(path.clone());
+                    self.persist_config_if_dirty();
                     self.status_message = Some((
                         format!(
                             "Сохранено: {} ({}). Файл готов для импорта в NexoraStudio.",
@@ -459,8 +493,8 @@ impl NexoraVoiceApp {
                         false,
                     ));
                 }
-                WorkerEvent::OverwriteNeeded { path } => {
-                    self.pending_overwrite_path = Some(path);
+                WorkerEvent::OverwriteNeeded { path, wav_bytes } => {
+                    self.pending_overwrite = Some((path, wav_bytes));
                 }
                 WorkerEvent::SaveFailed(err) => {
                     self.set_error(err.to_string());
@@ -500,11 +534,14 @@ impl NexoraVoiceApp {
             self.show_info_modal = true;
             return;
         }
-        if self.pending_overwrite_path.is_some() || self.show_info_modal {
+        if self.pending_overwrite.is_some() || self.show_info_modal {
             return;
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.stop_all();
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Enter)) {
+            self.start_listen();
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::S)) {
             self.start_save_audio();
@@ -651,7 +688,7 @@ impl NexoraVoiceApp {
                                 .size(11.0)
                                 .color(TEXT_MUTED),
                         );
-                        if let Some(busy) = &self.worker.busy_label {
+                        if let Some(busy) = self.worker.busy_label() {
                             ui.separator();
                             ui.spinner();
                             ui.label(RichText::new(busy).size(11.5).color(ACCENT));
@@ -1021,6 +1058,7 @@ impl NexoraVoiceApp {
             if let Some(id) = clicked_id {
                 self.selected_voice_id = Some(id);
                 self.config_dirty = true;
+                self.persist_config_if_dirty();
             }
         });
     }
@@ -1416,7 +1454,7 @@ impl NexoraVoiceApp {
     }
 
     fn draw_modals(&mut self, ctx: &egui::Context) {
-        if let Some(target_path) = self.pending_overwrite_path.clone() {
+        if let Some((target_path, wav_bytes)) = self.pending_overwrite.clone() {
             let mut close = false;
             let mut confirm = false;
             egui::Modal::new(egui::Id::unique("nv_overwrite_modal")).show(ctx, |ui| {
@@ -1457,13 +1495,10 @@ impl NexoraVoiceApp {
                 });
             });
             if confirm {
-                if let Some(audio) = &self.last_audio {
-                    self.worker
-                        .save_wav_async(target_path, audio.wav_bytes.clone(), true);
-                }
+                self.worker.save_wav_async(target_path, wav_bytes, true);
             }
             if close {
-                self.pending_overwrite_path = None;
+                self.pending_overwrite = None;
             }
         }
 
@@ -1495,7 +1530,7 @@ impl NexoraVoiceApp {
                 );
                 ui.add_space(10.0);
                 ui.label(
-                    RichText::new("Горячие клавиши: Ctrl+S — сохранить аудио • Esc — остановить • F1 — эта справка.")
+                    RichText::new("Горячие клавиши: Ctrl+Enter — прослушать • Ctrl+S — сохранить аудио • Esc — остановить • F1 — эта справка.")
                         .size(11.5)
                         .color(TEXT_MUTED),
                 );

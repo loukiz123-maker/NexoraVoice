@@ -4,7 +4,6 @@ on:
   push:
     branches: ["main", "arena/**"]
   pull_request:
-    branches: ["main"]
 
 permissions:
   contents: read
@@ -13,43 +12,33 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check-and-build:
-    name: Rust test (with espeak-ng RU/KZ), clippy & release build
+  build-and-test:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Install Linux GUI, Wayland/X11 libs, and espeak-ng
+      - name: Install Linux GUI, Wayland/X11 libs, desktop-file-utils, and espeak-ng
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libxkbcommon-dev \
-            libwayland-dev \
-            libgl1-mesa-dev \
-            libegl1-mesa-dev \
-            libx11-dev \
-            libxcursor-dev \
-            libxi-dev \
-            libxrandr-dev \
-            libdbus-1-dev \
-            espeak-ng
+            pkg-config libwayland-dev libxkbcommon-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libgl1-mesa-dev libdbus-1-dev espeak-ng desktop-file-utils
 
       - name: Show installed espeak-ng version and RU/KZ voices
         run: |
           espeak-ng --version
-          espeak-ng --voices | grep -E "^\s*[0-9]+\s+(ru|kk)(\s|-)" || true
+          espeak-ng --voices | grep -E "^\s*[0-9]+\s+(ru|kk)\b" || true
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@v1
         with:
-          components: clippy, rustfmt
+          toolchain: stable
+          components: clippy
 
       - name: Cache Cargo registry & target
         uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
 
       - name: Run unit & integration tests (incl. real espeak-ng RU/KZ WAV synthesis)
         run: cargo test --workspace -- --nocapture
@@ -59,3 +48,74 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release --workspace
+
+      - name: End-to-end release binary CLI check & real RU/KZ 48kHz WAV synthesis
+        run: |
+          set -euo pipefail
+          BIN="./target/release/nexoravoice"
+          "$BIN" --version
+          "$BIN" --help > /dev/null
+          "$BIN" --check-engines
+          mkdir -p /tmp/nv-samples
+          "$BIN" --synthesize \
+            --voice espeak-ng:ru \
+            --text "Привет! Это локальная проверка озвучивания текста в NexoraVoice для NexoraStudio." \
+            --sample-rate 48000 \
+            --normalize \
+            --out /tmp/nv-samples/nexoravoice-sample-ru-48k.wav
+          "$BIN" --synthesize \
+            --voice espeak-ng:kk \
+            --text "Сәлем! Бұл NexoraVoice бағдарламасында қазақ тілін тексеру: Ә, Ғ, Қ, Ң, Ө, Ұ, Ү, Һ, І." \
+            --sample-rate 48000 \
+            --normalize \
+            --out /tmp/nv-samples/nexoravoice-sample-kk-48k.wav
+          # Убеждаемся, что без --force перезапись отклоняется.
+          if "$BIN" --synthesize --voice espeak-ng:ru --text "Тест" --out /tmp/nv-samples/nexoravoice-sample-ru-48k.wav; then
+            echo "ERROR: overwrite unexpectedly succeeded without --force" >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import math, struct, wave
+          for name in ("nexoravoice-sample-ru-48k.wav", "nexoravoice-sample-kk-48k.wav"):
+              path = f"/tmp/nv-samples/{name}"
+              with wave.open(path, "rb") as w:
+                  ch, sw, sr, nf = w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getnframes()
+                  assert ch == 1 and sw == 2 and sr == 48000 and nf > 24000, (name, ch, sw, sr, nf)
+                  raw = w.readframes(nf)
+              samples = struct.unpack(f"<{nf}h", raw)
+              peak = max(abs(s) for s in samples) / 32768.0
+              dbfs = 20.0 * math.log10(peak) if peak > 1e-6 else -96.0
+              assert -1.3 <= dbfs <= -0.7, (name, dbfs)
+              print(f"VERIFIED {name}: {nf/sr:.2f}s, {sr} Hz, mono 16-bit, peak {dbfs:.2f} dBFS")
+          PY
+
+      - name: Verify install/uninstall scripts preserve user config and voice models
+        run: |
+          set -euo pipefail
+          FAKE_HOME="$(mktemp -d)"
+          trap 'rm -rf "$FAKE_HOME"' EXIT
+          mkdir -p "$FAKE_HOME/.config/nexoravoice" "$FAKE_HOME/.local/share/piper/voices"
+          echo '{"speed":1.2}' > "$FAKE_HOME/.config/nexoravoice/config.json"
+          echo 'keep' > "$FAKE_HOME/.local/share/piper/voices/keep.onnx"
+          HOME="$FAKE_HOME" ./packaging/install.sh
+          test -x "$FAKE_HOME/.local/bin/nexoravoice"
+          test -f "$FAKE_HOME/.local/share/applications/nexoravoice.desktop"
+          desktop-file-validate "$FAKE_HOME/.local/share/applications/nexoravoice.desktop"
+          grep -q "^TryExec=$FAKE_HOME/.local/bin/nexoravoice$" "$FAKE_HOME/.local/share/applications/nexoravoice.desktop"
+          test -f "$FAKE_HOME/.local/share/icons/hicolor/scalable/apps/nexoravoice.svg"
+          for sz in 16 32 48 64 128 256 512; do
+            test -f "$FAKE_HOME/.local/share/icons/hicolor/${sz}x${sz}/apps/nexoravoice.png"
+          done
+          HOME="$FAKE_HOME" ./packaging/uninstall.sh
+          test ! -e "$FAKE_HOME/.local/bin/nexoravoice"
+          test ! -e "$FAKE_HOME/.local/share/applications/nexoravoice.desktop"
+          test -f "$FAKE_HOME/.config/nexoravoice/config.json"
+          test -f "$FAKE_HOME/.local/share/piper/voices/keep.onnx"
+          echo "PACKAGING_OK"
+
+      - name: Upload short synthesized RU/KZ WAV samples
+        uses: actions/upload-artifact@v7
+        with:
+          name: nexoravoice-ci-samples
+          path: /tmp/nv-samples/*.wav
+          retention-days: 14

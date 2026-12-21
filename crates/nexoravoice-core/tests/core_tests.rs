@@ -521,3 +521,59 @@ fn real_espeak_ng_synthesis_ru_and_kk_when_installed() {
         kk_audio.stats.peak_dbfs
     );
 }
+
+#[test]
+fn concurrent_atomic_wav_saves_and_model_card_variants() {
+    let tmp = TempDir::new("nexoravoice-concurrent");
+    let wav = generate_sine_wav(22050, 440.0, 0.1, 0.5);
+
+    // 8 параллельных потоков одновременно сохраняют уникальные WAV без коллизий имён.
+    std::thread::scope(|s| {
+        for idx in 0..8 {
+            let dir = tmp.0.clone();
+            let bytes = wav.clone();
+            s.spawn(move || {
+                let target = dir.join(format!("parallel-{idx}.wav"));
+                save_wav_atomic(&target, &bytes, false).expect("parallel save");
+                assert!(save_wav_atomic(&target, &bytes, false).is_err());
+                save_wav_atomic(&target, &bytes, true).expect("overwrite save");
+            });
+        }
+    });
+    for idx in 0..8 {
+        assert_eq!(
+            fs::read(tmp.0.join(format!("parallel-{idx}.wav"))).unwrap(),
+            wav
+        );
+    }
+
+    // Проверка чтения лицензии из варианта <stem>.MODEL_CARD и MODEL_CARD.txt.
+    let model_a = tmp.0.join("ru_RU-alpha-medium.onnx");
+    fs::write(&model_a, b"onnx").unwrap();
+    fs::write(
+        tmp.0.join("ru_RU-alpha-medium.onnx.json"),
+        r#"{"audio":{"sample_rate":22050},"language":{"code":"ru_RU"},"dataset":"alpha"}"#,
+    )
+    .unwrap();
+    fs::write(
+        tmp.0.join("ru_RU-alpha-medium.MODEL_CARD"),
+        "# Alpha\n* License: CC-BY-4.0\n",
+    )
+    .unwrap();
+
+    let dir_b = tmp.0.join("nested");
+    fs::create_dir_all(&dir_b).unwrap();
+    fs::write(dir_b.join("kk_KZ-beta-low.onnx"), b"onnx").unwrap();
+    fs::write(
+        dir_b.join("kk_KZ-beta-low.onnx.json"),
+        r#"{"audio":{"sample_rate":16000},"language":{"code":"kk_KZ"},"dataset":"beta"}"#,
+    )
+    .unwrap();
+    fs::write(dir_b.join("MODEL_CARD.txt"), "License: Apache-2.0\n").unwrap();
+
+    let voices = piper::scan_voices_in_dirs(std::slice::from_ref(&tmp.0));
+    let alpha = voices.iter().find(|v| v.display_name == "alpha").unwrap();
+    let beta = voices.iter().find(|v| v.display_name == "beta").unwrap();
+    assert!(alpha.license_note.contains("CC-BY-4.0"));
+    assert!(beta.license_note.contains("Apache-2.0"));
+}

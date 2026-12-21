@@ -22,16 +22,21 @@ pub enum WorkerEvent {
         player: Option<PlayerInfo>,
     },
     SynthesisDone {
+        job_id: u64,
         audio: SynthesizedAudio,
         after: AfterSynthesis,
     },
-    SynthesisFailed(VoiceError),
+    SynthesisFailed {
+        job_id: u64,
+        error: VoiceError,
+    },
     Saved {
         path: PathBuf,
         bytes: usize,
     },
     OverwriteNeeded {
         path: PathBuf,
+        wav_bytes: Vec<u8>,
     },
     SaveFailed(VoiceError),
 }
@@ -40,8 +45,12 @@ pub struct WorkerPool {
     tx: Sender<WorkerEvent>,
     rx: Receiver<WorkerEvent>,
     ctx: egui::Context,
-    cancel_flag: Arc<AtomicBool>,
-    pub busy_label: Option<String>,
+    synth_job_id: u64,
+    active_cancel: Option<Arc<AtomicBool>>,
+    discover_busy: bool,
+    synth_busy: bool,
+    synth_engine_label: Option<String>,
+    save_busy: bool,
 }
 
 impl WorkerPool {
@@ -51,8 +60,28 @@ impl WorkerPool {
             tx,
             rx,
             ctx,
-            cancel_flag: Arc::new(AtomicBool::new(false)),
-            busy_label: None,
+            synth_job_id: 0,
+            active_cancel: None,
+            discover_busy: false,
+            synth_busy: false,
+            synth_engine_label: None,
+            save_busy: false,
+        }
+    }
+
+    pub fn busy_label(&self) -> Option<String> {
+        if self.synth_busy {
+            let eng = self
+                .synth_engine_label
+                .as_deref()
+                .unwrap_or("TTS");
+            Some(format!("Синтез речи ({eng})..."))
+        } else if self.save_busy {
+            Some("Сохранение WAV-файла...".to_string())
+        } else if self.discover_busy {
+            Some("Поиск локальных движков и голосов...".to_string())
+        } else {
+            None
         }
     }
 
@@ -60,13 +89,23 @@ impl WorkerPool {
         let mut events = Vec::new();
         while let Ok(ev) = self.rx.try_recv() {
             match &ev {
-                WorkerEvent::DiscoveryDone { .. }
-                | WorkerEvent::SynthesisDone { .. }
-                | WorkerEvent::SynthesisFailed(_)
-                | WorkerEvent::Saved { .. }
+                WorkerEvent::DiscoveryDone { .. } => {
+                    self.discover_busy = false;
+                }
+                WorkerEvent::SynthesisDone { job_id, .. }
+                | WorkerEvent::SynthesisFailed { job_id, .. } => {
+                    // Отбрасываем устаревший результат от отменённой/перезапущенной задачи.
+                    if *job_id != self.synth_job_id {
+                        continue;
+                    }
+                    self.synth_busy = false;
+                    self.synth_engine_label = None;
+                    self.active_cancel = None;
+                }
+                WorkerEvent::Saved { .. }
                 | WorkerEvent::OverwriteNeeded { .. }
                 | WorkerEvent::SaveFailed(_) => {
-                    self.busy_label = None;
+                    self.save_busy = false;
                 }
             }
             events.push(ev);
@@ -74,12 +113,17 @@ impl WorkerPool {
         events
     }
 
-    pub fn cancel_synthesis(&self) {
-        self.cancel_flag.store(true, Ordering::Relaxed);
+    pub fn cancel_synthesis(&mut self) {
+        if let Some(flag) = self.active_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        self.synth_job_id = self.synth_job_id.wrapping_add(1);
+        self.synth_busy = false;
+        self.synth_engine_label = None;
     }
 
     pub fn discover_async(&mut self, custom_piper_dirs: Vec<PathBuf>) {
-        self.busy_label = Some("Поиск локальных движков и голосов...".to_string());
+        self.discover_busy = true;
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         thread::spawn(move || {
@@ -95,30 +139,41 @@ impl WorkerPool {
         });
     }
 
-    pub fn synthesize_async(&mut self, req: SynthesisRequest, after: AfterSynthesis) {
-        self.cancel_flag.store(false, Ordering::Relaxed);
-        let cancel = Arc::clone(&self.cancel_flag);
-        self.busy_label = Some(format!(
-            "Синтез речи ({})...",
-            req.voice.engine.display_name()
-        ));
+    pub fn synthesize_async(&mut self, req: SynthesisRequest, after: AfterSynthesis) -> u64 {
+        // Если предыдущая задача ещё идёт — отменяем её отдельным флагом,
+        // чтобы новый запуск не снял флаг отмены со старого потока.
+        if let Some(prev_flag) = self.active_cancel.take() {
+            prev_flag.store(true, Ordering::Relaxed);
+        }
+        self.synth_job_id = self.synth_job_id.wrapping_add(1);
+        let job_id = self.synth_job_id;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.active_cancel = Some(Arc::clone(&cancel));
+        self.synth_busy = true;
+        self.synth_engine_label = Some(req.voice.engine.display_name().to_string());
+
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         thread::spawn(move || {
             match synthesize(&req, &cancel) {
                 Ok(audio) => {
-                    let _ = tx.send(WorkerEvent::SynthesisDone { audio, after });
+                    let _ = tx.send(WorkerEvent::SynthesisDone {
+                        job_id,
+                        audio,
+                        after,
+                    });
                 }
-                Err(err) => {
-                    let _ = tx.send(WorkerEvent::SynthesisFailed(err));
+                Err(error) => {
+                    let _ = tx.send(WorkerEvent::SynthesisFailed { job_id, error });
                 }
             }
             ctx.request_repaint();
         });
+        job_id
     }
 
     pub fn save_wav_async(&mut self, path: PathBuf, wav_bytes: Vec<u8>, allow_overwrite: bool) {
-        self.busy_label = Some("Сохранение WAV-файла...".to_string());
+        self.save_busy = true;
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         thread::spawn(move || {
@@ -128,7 +183,10 @@ impl WorkerPool {
                     let _ = tx.send(WorkerEvent::Saved { path, bytes: len });
                 }
                 Err(VoiceError::FileAlreadyExists(p)) => {
-                    let _ = tx.send(WorkerEvent::OverwriteNeeded { path: p });
+                    let _ = tx.send(WorkerEvent::OverwriteNeeded {
+                        path: p,
+                        wav_bytes,
+                    });
                 }
                 Err(err) => {
                     let _ = tx.send(WorkerEvent::SaveFailed(err));
