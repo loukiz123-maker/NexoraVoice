@@ -4,8 +4,9 @@ mod worker;
 
 use eframe::egui;
 use nexoravoice_core::{
-    detect_player, discover_engines, discover_voices, format_bytes_ru, format_duration_ru,
-    load_config, save_wav_atomic, synthesize, SynthesisRequest, TargetSampleRate, VoiceError,
+    detect_curl, detect_ffmpeg, detect_player, discover_engines, discover_voices,
+    export_audio_atomic, format_bytes_ru, format_duration_ru, load_config, synthesize,
+    OutputFormat, SynthesisRequest, TargetSampleRate, VoiceError,
 };
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -43,14 +44,15 @@ fn print_help() {
          \n\
          Параметры --synthesize:\n\
            --text <строка>              Текст для озвучивания (UTF-8)\n\
-           --out <путь.wav>             Путь выходного файла PCM 16-bit WAV\n\
-           --voice <id>                 Идентификатор голоса (например, espeak-ng:ru или espeak-ng:kk)\n\
+           --out <путь>                 Путь выходного файла (wav/flac/ogg/mp3)\n\
+           --format <wav|flac|ogg|mp3>  Формат файла (по умолчанию из расширения --out или wav)\n\
+           --voice <id>                 Идентификатор голоса (espeak-ng:ru, rhvoice:anna, ...)\n\
            --speed <0.5..2.0>           Скорость речи (по умолчанию 1.0)\n\
            --volume <0.0..2.0>          Громкость (по умолчанию 1.0)\n\
-           --pitch <0..99>              Высота тона для espeak-ng (по умолчанию 50)\n\
+           --pitch <0..99>              Высота тона (espeak-ng/RHVoice нативно; Piper — DSP ±6 пт)\n\
            --normalize                  Нормализовать пиковый уровень до −1.0 dBFS\n\
            --sample-rate <native|44100|48000>\n\
-                                        Целевая частота выходного WAV (по умолчанию native)\n\
+                                        Целевая частота выходного аудио (по умолчанию native)\n\
            --force                      Разрешить перезапись существующего файла"
     );
 }
@@ -80,7 +82,15 @@ fn run_check_engines() -> i32 {
     );
     match player {
         Some(p) => println!("Аудиоплеер: {} ({})", p.kind.name(), p.path.display()),
-        None => println!("Аудиоплеер: не найден (сохранение WAV доступно)"),
+        None => println!("Аудиоплеер: не найден (сохранение файлов доступно)"),
+    }
+    match detect_ffmpeg() {
+        Some(p) => println!("ffmpeg (FLAC/OGG/MP3): найден ({})", p.display()),
+        None => println!("ffmpeg (FLAC/OGG/MP3): не найден (доступен только WAV)"),
+    }
+    match detect_curl() {
+        Some(p) => println!("curl (загрузчик моделей Piper): найден ({})", p.display()),
+        None => println!("curl (загрузчик моделей Piper): не найден"),
     }
     0
 }
@@ -89,6 +99,7 @@ fn run_cli_synthesize(args: &[String]) -> i32 {
     let mut text: Option<String> = None;
     let mut out_path: Option<PathBuf> = None;
     let mut voice_id: Option<String> = None;
+    let mut format_override: Option<OutputFormat> = None;
     let mut speed: f32 = 1.0;
     let mut volume: f32 = 1.0;
     let mut pitch: u8 = 50;
@@ -129,6 +140,22 @@ fn run_cli_synthesize(args: &[String]) -> i32 {
                     voice_id = Some(v.clone());
                     i += 2;
                 }
+                Err(e) => {
+                    eprintln!("Ошибка: {e}");
+                    return 2;
+                }
+            },
+            "--format" => match next_val(i) {
+                Ok(v) => match OutputFormat::from_name(v) {
+                    Some(fmt) => {
+                        format_override = Some(fmt);
+                        i += 2;
+                    }
+                    None => {
+                        eprintln!("Ошибка: недопустимый формат --format: {v} (доступно: wav, flac, ogg, mp3)");
+                        return 2;
+                    }
+                },
                 Err(e) => {
                     eprintln!("Ошибка: {e}");
                     return 2;
@@ -253,16 +280,23 @@ fn run_cli_synthesize(args: &[String]) -> i32 {
             return 1;
         }
     };
-    if let Err(err) = save_wav_atomic(&out_path, &audio.wav_bytes, force) {
-        eprintln!("Ошибка сохранения: {err}");
-        return 1;
-    }
+    let format = format_override
+        .or_else(|| OutputFormat::from_path_extension(&out_path))
+        .unwrap_or(OutputFormat::Wav);
+    let written = match export_audio_atomic(&out_path, &audio.wav_bytes, format, force) {
+        Ok(n) => n,
+        Err(err) => {
+            eprintln!("Ошибка сохранения: {err}");
+            return 1;
+        }
+    };
     println!(
-        "Сохранено: {} | {} | {} Гц | {} | пик {:.1} dBFS",
+        "Сохранено ({}): {} | {} | {} Гц | {} | пик {:.1} dBFS",
+        format.extension().to_ascii_uppercase(),
         out_path.display(),
         format_duration_ru(audio.stats.duration_secs),
         audio.stats.sample_rate,
-        format_bytes_ru(audio.stats.file_bytes),
+        format_bytes_ru(written),
         audio.stats.peak_dbfs
     );
     0

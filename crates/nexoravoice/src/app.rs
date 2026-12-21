@@ -8,9 +8,10 @@ use eframe::egui::{
     Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2,
 };
 use nexoravoice_core::{
-    estimate_duration_secs, format_bytes_ru, format_duration_ru, load_config, reprocess_audio,
-    sanitize_audio_filename, save_config, start_playback, AppConfig, EngineInfo, EngineKind,
-    LanguageFilter, PlaybackHandle, PlayerInfo, SynthesisRequest, SynthesizedAudio,
+    default_download_dir, detect_curl, estimate_duration_secs, format_bytes_ru,
+    format_duration_ru, load_config, reprocess_audio, sanitize_audio_filename, save_config,
+    start_playback, AppConfig, EngineInfo, EngineKind, LanguageFilter, OutputFormat,
+    PlaybackHandle, PlayerInfo, RemotePiperVoice, SynthesisRequest, SynthesizedAudio,
     TargetSampleRate, VoiceInfo,
 };
 use std::collections::BTreeSet;
@@ -31,6 +32,7 @@ pub struct NexoraVoiceApp {
     engines: Vec<EngineInfo>,
     voices: Vec<VoiceInfo>,
     player: Option<PlayerInfo>,
+    ffmpeg_installed: bool,
     discovery_done: bool,
 
     text: String,
@@ -43,9 +45,10 @@ pub struct NexoraVoiceApp {
     pitch: u8,
     normalize_peak: bool,
     target_sample_rate: TargetSampleRate,
+    output_format: OutputFormat,
 
     /// Ключ базовых параметров синтеза (без громкости/нормализации/частоты,
-    /// так как они мгновенно пересчитываются локально из `raw_decoded`).
+    /// а для Piper — и без высоты тона, так как они мгновенно пересчитываются локально).
     last_synth_key: Option<SynthKey>,
     active_synth_key: Option<(u64, SynthKey)>,
     last_audio: Option<SynthesizedAudio>,
@@ -54,8 +57,13 @@ pub struct NexoraVoiceApp {
     active_player_name: Option<String>,
 
     status_message: Option<(String, bool)>,
-    pending_overwrite: Option<(PathBuf, Vec<u8>)>,
+    pending_overwrite: Option<(PathBuf, Vec<u8>, OutputFormat)>,
     show_info_modal: bool,
+    show_downloader_modal: bool,
+    dl_catalog: Vec<RemotePiperVoice>,
+    dl_status: Option<(String, bool)>,
+    dl_search: String,
+    dl_only_ru_kk: bool,
     config_dirty: bool,
 }
 
@@ -64,16 +72,22 @@ struct SynthKey {
     text: String,
     voice_id: String,
     speed_milli: i32,
-    pitch: u8,
+    /// Для движков с нативным pitch (`espeak-ng`, `RHVoice`) хранит значение тона;
+    /// для Piper (`uses_dsp_pitch`) равно `None`, так как тон меняется мгновенно локально.
+    native_pitch: Option<u8>,
 }
 
 impl SynthKey {
-    fn from_state(text: &str, voice_id: &str, speed: f32, pitch: u8) -> Self {
+    fn from_state(text: &str, voice: &VoiceInfo, speed: f32, pitch: u8) -> Self {
         Self {
             text: text.to_string(),
-            voice_id: voice_id.to_string(),
+            voice_id: voice.id.clone(),
             speed_milli: (speed * 1000.0).round() as i32,
-            pitch,
+            native_pitch: if voice.engine.uses_dsp_pitch() {
+                None
+            } else {
+                Some(pitch)
+            },
         }
     }
 }
@@ -101,6 +115,7 @@ impl NexoraVoiceApp {
             pitch: config.pitch,
             normalize_peak: config.normalize_peak,
             target_sample_rate: config.target_sample_rate,
+            output_format: config.output_format,
             selected_voice_id: config.last_voice_id.clone(),
             config,
             worker,
@@ -108,6 +123,7 @@ impl NexoraVoiceApp {
             engines: Vec::new(),
             voices: Vec::new(),
             player: None,
+            ffmpeg_installed: false,
             discovery_done: false,
             text: String::new(),
             lang_filter: LanguageFilter::All,
@@ -122,6 +138,11 @@ impl NexoraVoiceApp {
             status_message: None,
             pending_overwrite: None,
             show_info_modal: false,
+            show_downloader_modal: false,
+            dl_catalog: Vec::new(),
+            dl_status: None,
+            dl_search: String::new(),
+            dl_only_ru_kk: true,
             config_dirty: false,
         };
 
@@ -166,12 +187,7 @@ impl NexoraVoiceApp {
 
     fn current_synth_key(&self) -> Option<SynthKey> {
         let voice = self.current_voice()?;
-        Some(SynthKey::from_state(
-            &self.text,
-            &voice.id,
-            self.speed,
-            self.pitch,
-        ))
+        Some(SynthKey::from_state(&self.text, voice, self.speed, self.pitch))
     }
 
     fn reprocess_last_audio(&mut self) {
@@ -181,6 +197,7 @@ impl NexoraVoiceApp {
                 self.volume,
                 self.normalize_peak,
                 self.target_sample_rate,
+                self.pitch,
             ));
         }
     }
@@ -213,7 +230,7 @@ impl NexoraVoiceApp {
             self.active_player_name = None;
         }
 
-        let key = SynthKey::from_state(&self.text, &voice.id, self.speed, self.pitch);
+        let key = SynthKey::from_state(&self.text, &voice, self.speed, self.pitch);
         if self.last_synth_key.as_ref() == Some(&key) {
             if let Some(audio) = &self.last_audio {
                 let bytes = audio.wav_bytes.clone();
@@ -246,7 +263,7 @@ impl NexoraVoiceApp {
             return;
         }
 
-        let key = SynthKey::from_state(&self.text, &voice.id, self.speed, self.pitch);
+        let key = SynthKey::from_state(&self.text, &voice, self.speed, self.pitch);
         if self.last_synth_key.as_ref() == Some(&key) && self.last_audio.is_some() {
             self.prompt_save_wav_dialog();
             return;
@@ -296,12 +313,14 @@ impl NexoraVoiceApp {
         } else {
             sanitize_audio_filename(&snippet)
         };
-        let default_name = format!("{default_base}.wav");
+        let fmt = self.output_format;
+        let ext = fmt.extension();
+        let default_name = format!("{default_base}.{ext}");
 
         let mut dialog = rfd::FileDialog::new()
             .set_title("Сохранить аудиофайл для NexoraStudio")
             .set_file_name(&default_name)
-            .add_filter("Аудио WAV (PCM 16-bit)", &["wav"]);
+            .add_filter(fmt.dialog_filter_name(), &[ext]);
 
         if let Some(dir) = &self.config.last_export_dir {
             if dir.is_dir() {
@@ -313,14 +332,14 @@ impl NexoraVoiceApp {
             return;
         };
         if target.extension().is_none() {
-            target.set_extension("wav");
+            target.set_extension(ext);
         }
         if let Some(parent) = target.parent() {
             self.config.last_export_dir = Some(parent.to_path_buf());
             self.config_dirty = true;
         }
         self.worker
-            .save_wav_async(target, audio.wav_bytes, false);
+            .save_audio_async(target, audio.wav_bytes, fmt, false);
     }
 
     fn pick_text_file_dialog(&mut self) {
@@ -393,6 +412,7 @@ impl NexoraVoiceApp {
         self.config.pitch = self.pitch;
         self.config.normalize_peak = self.normalize_peak;
         self.config.target_sample_rate = self.target_sample_rate;
+        self.config.output_format = self.output_format;
         self.config.last_voice_id = self.selected_voice_id.clone();
         self.config.last_engine = self.current_voice().map(|v| v.engine);
         let _ = save_config(&self.config);
@@ -407,10 +427,12 @@ impl NexoraVoiceApp {
                     engines,
                     voices,
                     player,
+                    ffmpeg_installed,
                 } => {
                     self.engines = engines;
                     self.voices = voices;
                     self.player = player;
+                    self.ffmpeg_installed = ffmpeg_installed;
                     self.discovery_done = true;
 
                     // Сохраняем выбранный голос, если он всё ещё установлен;
@@ -481,23 +503,59 @@ impl NexoraVoiceApp {
                     let is_cancel = matches!(error, nexoravoice_core::VoiceError::Cancelled);
                     self.status_message = Some((error.to_string(), !is_cancel));
                 }
-                WorkerEvent::Saved { path, bytes } => {
+                WorkerEvent::Saved {
+                    path,
+                    bytes,
+                    format,
+                } => {
                     self.last_saved_path = Some(path.clone());
                     self.persist_config_if_dirty();
                     self.status_message = Some((
                         format!(
-                            "Сохранено: {} ({}). Файл готов для импорта в NexoraStudio.",
+                            "Сохранено ({}): {} ({}). Файл готов для импорта в NexoraStudio.",
+                            format.extension().to_ascii_uppercase(),
                             path.display(),
                             format_bytes_ru(bytes)
                         ),
                         false,
                     ));
                 }
-                WorkerEvent::OverwriteNeeded { path, wav_bytes } => {
-                    self.pending_overwrite = Some((path, wav_bytes));
+                WorkerEvent::OverwriteNeeded {
+                    path,
+                    wav_bytes,
+                    format,
+                } => {
+                    self.pending_overwrite = Some((path, wav_bytes, format));
                 }
                 WorkerEvent::SaveFailed(err) => {
                     self.set_error(err.to_string());
+                }
+                WorkerEvent::CatalogLoaded(list) => {
+                    let count = list.len();
+                    self.dl_catalog = list;
+                    self.dl_status = Some((
+                        format!("Загружен каталог моделей Piper: доступно {count} вариантов."),
+                        false,
+                    ));
+                }
+                WorkerEvent::CatalogFailed(err) => {
+                    let is_cancel = matches!(err, nexoravoice_core::VoiceError::Cancelled);
+                    self.dl_status = Some((err.to_string(), !is_cancel));
+                }
+                WorkerEvent::ModelDownloaded { key, path } => {
+                    self.dl_status = Some((
+                        format!(
+                            "Модель «{key}» установлена: {}. Обновляем список голосов...",
+                            path.display()
+                        ),
+                        false,
+                    ));
+                    self.worker
+                        .discover_async(self.config.custom_piper_dirs.clone());
+                }
+                WorkerEvent::ModelDownloadFailed(err) => {
+                    let is_cancel = matches!(err, nexoravoice_core::VoiceError::Cancelled);
+                    self.dl_status = Some((err.to_string(), !is_cancel));
                 }
             }
         }
@@ -534,7 +592,11 @@ impl NexoraVoiceApp {
             self.show_info_modal = true;
             return;
         }
-        if self.pending_overwrite.is_some() || self.show_info_modal {
+        if self.show_downloader_modal && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.show_downloader_modal = false;
+            return;
+        }
+        if self.pending_overwrite.is_some() || self.show_info_modal || self.show_downloader_modal {
             return;
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -833,15 +895,32 @@ impl NexoraVoiceApp {
             }
 
             if supports_pitch {
+                let is_dsp = self
+                    .current_voice()
+                    .is_some_and(|v| v.engine.uses_dsp_pitch());
+                let pitch_label = if is_dsp {
+                    "Высота тона (DSP ±6 пт)"
+                } else {
+                    "Высота тона"
+                };
                 let mut pitch_f = self.pitch as f32;
-                let p_resp = ui.add(
-                    egui::Slider::new(&mut pitch_f, 0.0..=99.0)
-                        .text("Высота тона")
-                        .fixed_decimals(0),
-                );
+                let p_resp = ui
+                    .add(
+                        egui::Slider::new(&mut pitch_f, 0.0..=99.0)
+                            .text(pitch_label)
+                            .fixed_decimals(0),
+                    )
+                    .on_hover_text(if is_dsp {
+                        "Для Piper применяется локальный DSP-сдвиг (Hann-windowed WSOLA, 50 = исходный тон). Небольшие значения (±1–3 пт) звучат естественнее."
+                    } else {
+                        "Нативная высота тона движка (50 = нейтрально)."
+                    });
                 if p_resp.changed() {
                     self.pitch = pitch_f.round().clamp(0.0, 99.0) as u8;
                     self.config_dirty = true;
+                    if is_dsp {
+                        need_reprocess = true;
+                    }
                 }
             }
 
@@ -869,6 +948,28 @@ impl NexoraVoiceApp {
                 need_reprocess = true;
             }
 
+            let prev_fmt = self.output_format;
+            egui::ComboBox::from_label("Формат файла")
+                .selected_text(self.output_format.label_ru())
+                .show_ui(ui, |ui| {
+                    for fmt in OutputFormat::all() {
+                        ui.selectable_value(&mut self.output_format, fmt, fmt.label_ru());
+                    }
+                });
+            if self.output_format != prev_fmt {
+                self.config_dirty = true;
+                self.persist_config_if_dirty();
+            }
+            if self.output_format.requires_ffmpeg() && !self.ffmpeg_installed {
+                ui.label(
+                    RichText::new(
+                        "Для FLAC/OGG/MP3 требуется ffmpeg (sudo pacman -S ffmpeg). Формат WAV работает без него.",
+                    )
+                    .size(11.0)
+                    .color(WARNING),
+                );
+            }
+
             ui.add_space(2.0);
             if ui.small_button("Сбросить параметры").clicked() {
                 self.speed = 1.0;
@@ -876,6 +977,7 @@ impl NexoraVoiceApp {
                 self.pitch = 50;
                 self.normalize_peak = false;
                 self.target_sample_rate = TargetSampleRate::Native;
+                self.output_format = OutputFormat::Wav;
                 self.config_dirty = true;
                 need_reprocess = true;
             }
@@ -1136,9 +1238,18 @@ impl NexoraVoiceApp {
                 self.worker
                     .discover_async(self.config.custom_piper_dirs.clone());
             }
-            if ui.button("Добавить папку с моделями...").clicked() {
-                self.add_custom_piper_dir();
-            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Добавить папку с моделями...").clicked() {
+                    self.add_custom_piper_dir();
+                }
+                if ui
+                    .button("Скачать модели Piper...")
+                    .on_hover_text("Открыть каталог (сеть используется только по вашему нажатию)")
+                    .clicked()
+                {
+                    self.show_downloader_modal = true;
+                }
+            });
         });
     }
 
@@ -1277,7 +1388,7 @@ impl NexoraVoiceApp {
                     .min_size(Vec2::new(178.0, 42.0));
                     if ui
                         .add_enabled(can_act, save_btn)
-                        .on_hover_text("Сохранить как WAV (PCM 16-bit) для импорта в NexoraStudio (Ctrl+S)")
+                        .on_hover_text("Сохранить аудиофайл (WAV / FLAC / OGG / MP3) для импорта в NexoraStudio (Ctrl+S)")
                         .clicked()
                     {
                         self.start_save_audio();
@@ -1308,7 +1419,7 @@ impl NexoraVoiceApp {
                             ui.set_width(ui.available_width());
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(msg).size(12.5).color(text_col));
-                                if !*is_err && (msg.starts_with("Сохранено:") || msg.starts_with("Путь к WAV")) {
+                                if !*is_err && (msg.starts_with("Сохранено") || msg.starts_with("Путь к WAV")) {
                                     if let Some(saved) = &self.last_saved_path {
                                         if ui.small_button("Копировать путь").clicked() {
                                             copy_saved_path = Some(saved.display().to_string());
@@ -1454,7 +1565,7 @@ impl NexoraVoiceApp {
     }
 
     fn draw_modals(&mut self, ctx: &egui::Context) {
-        if let Some((target_path, wav_bytes)) = self.pending_overwrite.clone() {
+        if let Some((target_path, wav_bytes, format)) = self.pending_overwrite.clone() {
             let mut close = false;
             let mut confirm = false;
             egui::Modal::new(egui::Id::unique("nv_overwrite_modal")).show(ctx, |ui| {
@@ -1495,17 +1606,22 @@ impl NexoraVoiceApp {
                 });
             });
             if confirm {
-                self.worker.save_wav_async(target_path, wav_bytes, true);
+                self.worker
+                    .save_audio_async(target_path, wav_bytes, format, true);
             }
             if close {
                 self.pending_overwrite = None;
             }
         }
 
+        if self.show_downloader_modal {
+            self.draw_downloader_modal(ctx);
+        }
+
         if self.show_info_modal {
             let mut close = false;
             egui::Modal::new(egui::Id::unique("nv_info_modal")).show(ctx, |ui| {
-                ui.set_min_width(520.0);
+                ui.set_min_width(540.0);
                 ui.label(
                     RichText::new("NexoraVoice — приватность, движки и лицензии")
                         .font(FontId::new(17.0, FontFamily::Name("bold".into())))
@@ -1513,18 +1629,18 @@ impl NexoraVoiceApp {
                 );
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("• Работает строго локально: текст никогда не отправляется в интернет.\n• Нет телеметрии, нет сбора голосовых данных, нет клонирования голоса.\n• Настройки сохраняются локально в ~/.config/nexoravoice/config.json (сам текст не записывается).\n• Результат сохраняется как стандартный PCM 16-bit WAV для импорта в NexoraStudio.")
+                    RichText::new("• Озвучивание работает строго локально: ваш текст никогда не отправляется в интернет.\n• Нет телеметрии, нет сбора голосовых данных, нет клонирования голоса.\n• Встроенный загрузчик моделей Piper подключается к huggingface.co только по вашему явному нажатию.\n• Экспорт: WAV (PCM 16-bit, встроен) и FLAC / OGG / MP3 (через локальный ffmpeg).")
                         .size(12.5)
                         .color(TEXT_SECONDARY),
                 );
                 ui.add_space(10.0);
                 ui.label(
-                    RichText::new("Поддерживаемые и изученные движки")
+                    RichText::new("Поддерживаемые движки")
                         .font(FontId::new(13.5, FontFamily::Name("bold".into())))
                         .color(ACCENT),
                 );
                 ui.label(
-                    RichText::new("• espeak-ng (GPL-3.0, локально): установка в CachyOS — sudo pacman -S espeak-ng. Есть русский (ru) и казахский (kk, статус testing). Звучание механическое.\n• Piper / OHF-Voice/piper1-gpl (GPL-3.0-or-later, локально): нейросетевой ONNX-синтез. Показываются только реально установленные пары .onnx + .onnx.json. Лицензия каждой модели определяется её MODEL_CARD и цепочкой обучающих датасетов.\n• RHVoice (GPL-2.0): поддерживает русский, но не поддерживает казахский — в этом выпуске не подключён.\n• sherpa-onnx (Apache-2.0): более тяжёлая зависимость — описан в README как вариант на будущее.")
+                    RichText::new("• espeak-ng (GPL-3.0, локально): sudo pacman -S espeak-ng. Русский (ru) и казахский (kk, статус testing). Звучание механическое.\n• Piper / OHF-Voice/piper1-gpl (GPL-3.0-or-later, локально): нейросетевой ONNX-синтез. Высота тона регулируется локальным DSP-сдвигом (±6 пт, WSOLA). Лицензия каждой модели определяется её MODEL_CARD.\n• RHVoice (GPL-2.0, локально): RHVoice-test + голосовые пакеты (voice.info). Русский поддерживается; казахский язык (kk) в RHVoice отсутствует.")
                         .size(12.0)
                         .color(TEXT_SECONDARY),
                 );
@@ -1545,6 +1661,213 @@ impl NexoraVoiceApp {
             if close {
                 self.show_info_modal = false;
             }
+        }
+    }
+
+    fn draw_downloader_modal(&mut self, ctx: &egui::Context) {
+        let mut close = false;
+        let mut trigger_fetch = false;
+        let mut trigger_cancel = false;
+        let mut download_target: Option<RemotePiperVoice> = None;
+        let dl_busy = self.worker.is_download_busy();
+        let has_curl = detect_curl().is_some();
+        let dest_dir = default_download_dir().ok();
+
+        egui::Modal::new(egui::Id::unique("nv_piper_downloader_modal")).show(ctx, |ui| {
+            ui.set_min_width(600.0);
+            ui.label(
+                RichText::new("Загрузка моделей Piper (только по запросу)")
+                    .font(FontId::new(17.0, FontFamily::Name("bold".into())))
+                    .color(TEXT_PRIMARY),
+            );
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(
+                    "Программа НЕ отправляет ваш текст и НЕ обращается к сети автоматически. \
+                     Загрузка выполняется через системный curl только с официального репозитория \
+                     huggingface.co/rhasspy/piper-voices после вашего нажатия. \
+                     Перед использованием проверяйте лицензию в MODEL_CARD каждой модели.",
+                )
+                .size(11.5)
+                .color(WARNING),
+            );
+            if let Some(dir) = &dest_dir {
+                ui.label(
+                    RichText::new(format!("Папка сохранения: {}", dir.display()))
+                        .size(11.0)
+                        .color(TEXT_MUTED),
+                );
+            }
+            if !has_curl {
+                ui.label(
+                    RichText::new(
+                        "Утилита curl не найдена. Установите: sudo pacman -S curl (либо скачайте модели вручную).",
+                    )
+                    .size(11.5)
+                    .color(DANGER),
+                );
+            }
+
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                let fetch_label = if self.dl_catalog.is_empty() {
+                    "Согласен — загрузить каталог моделей"
+                } else {
+                    "Обновить каталог"
+                };
+                if ui
+                    .add_enabled(has_curl && !dl_busy, egui::Button::new(fetch_label))
+                    .clicked()
+                {
+                    trigger_fetch = true;
+                }
+                if dl_busy && ui.button("Отменить загрузку").clicked() {
+                    trigger_cancel = true;
+                }
+                ui.checkbox(&mut self.dl_only_ru_kk, "Только RU / KZ");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.dl_search)
+                        .hint_text("Поиск модели...")
+                        .desired_width(180.0),
+                );
+            });
+
+            if let Some((msg, is_err)) = &self.dl_status {
+                ui.add_space(6.0);
+                let col = if *is_err { DANGER } else { ACCENT_EMERALD };
+                ui.horizontal(|ui| {
+                    if dl_busy {
+                        ui.spinner();
+                    }
+                    ui.label(RichText::new(msg).size(11.5).color(col));
+                });
+            } else if dl_busy {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Выполняется загрузка...").size(11.5).color(ACCENT));
+                });
+            }
+
+            ui.add_space(8.0);
+            let q = self.dl_search.trim().to_ascii_lowercase();
+            let filtered: Vec<RemotePiperVoice> = self
+                .dl_catalog
+                .iter()
+                .filter(|v| !self.dl_only_ru_kk || v.lang_short == "ru" || v.lang_short == "kk")
+                .filter(|v| {
+                    q.is_empty()
+                        || v.key.to_ascii_lowercase().contains(&q)
+                        || v.lang_label.to_ascii_lowercase().contains(&q)
+                        || v.quality.to_ascii_lowercase().contains(&q)
+                })
+                .cloned()
+                .collect();
+
+            ScrollArea::vertical()
+                .id_salt("dl_catalog_scroll")
+                .max_height(280.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if self.dl_catalog.is_empty() {
+                        ui.label(
+                            RichText::new("Каталог ещё не загружен. Нажмите «Согласен — загрузить каталог моделей» выше.")
+                                .size(12.0)
+                                .color(TEXT_MUTED),
+                        );
+                        return;
+                    }
+                    if filtered.is_empty() {
+                        ui.label(
+                            RichText::new("По текущему фильтру моделей не найдено.")
+                                .size(12.0)
+                                .color(TEXT_MUTED),
+                        );
+                        return;
+                    }
+                    for item in &filtered {
+                        let expected_onnx = dest_dir
+                            .as_ref()
+                            .map(|d| d.join(format!("{}.onnx", item.file_stem())));
+                        let installed = expected_onnx.as_ref().is_some_and(|p| p.is_file());
+                        egui::Frame::new()
+                            .fill(BG_SURFACE)
+                            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} ({}, {})",
+                                                item.key, item.lang_label, item.quality
+                                            ))
+                                            .size(12.5)
+                                            .color(TEXT_PRIMARY),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Дикторов: {} • Размер: {}",
+                                                item.num_speakers,
+                                                format_bytes_ru(item.total_size_bytes as usize)
+                                            ))
+                                            .size(11.0)
+                                            .color(TEXT_MUTED),
+                                        );
+                                    });
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let label = if installed {
+                                            "Перекачать"
+                                        } else {
+                                            "Скачать"
+                                        };
+                                        if ui
+                                            .add_enabled(
+                                                has_curl && !dl_busy && dest_dir.is_some(),
+                                                egui::Button::new(label),
+                                            )
+                                            .clicked()
+                                        {
+                                            download_target = Some(item.clone());
+                                        }
+                                        if installed {
+                                            ui.label(
+                                                RichText::new("Установлена")
+                                                    .size(11.0)
+                                                    .color(ACCENT_EMERALD),
+                                            );
+                                        }
+                                    });
+                                });
+                            });
+                        ui.add_space(4.0);
+                    }
+                });
+
+            ui.add_space(10.0);
+            if ui
+                .add(egui::Button::new("Закрыть").min_size(Vec2::new(100.0, 32.0)))
+                .clicked()
+            {
+                close = true;
+            }
+        });
+
+        if trigger_fetch {
+            self.dl_status = None;
+            self.worker.fetch_piper_catalog_async();
+        }
+        if trigger_cancel {
+            self.worker.cancel_download();
+            self.dl_status = Some(("Загрузка отменена пользователем.".to_string(), false));
+        }
+        if let (Some(voice), Some(dir)) = (download_target, dest_dir) {
+            self.dl_status = None;
+            self.worker.download_piper_voice_async(voice, dir);
+        }
+        if close {
+            self.show_downloader_modal = false;
         }
     }
 }

@@ -1,4 +1,5 @@
 use crate::error::{VoiceError, VoiceResult};
+use crate::export::OutputFormat;
 use crate::model::{EngineKind, TargetSampleRate};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
@@ -16,6 +17,7 @@ pub struct AppConfig {
     pub pitch: u8,
     pub normalize_peak: bool,
     pub target_sample_rate: TargetSampleRate,
+    pub output_format: OutputFormat,
     pub favorite_voices: Vec<String>,
     pub last_export_dir: Option<PathBuf>,
     pub custom_piper_dirs: Vec<PathBuf>,
@@ -31,6 +33,7 @@ impl Default for AppConfig {
             pitch: 50,
             normalize_peak: false,
             target_sample_rate: TargetSampleRate::Native,
+            output_format: OutputFormat::Wav,
             favorite_voices: Vec::new(),
             last_export_dir: None,
             custom_piper_dirs: Vec::new(),

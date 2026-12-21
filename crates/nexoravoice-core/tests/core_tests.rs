@@ -1,10 +1,12 @@
-use nexoravoice_core::engines::{espeak, piper};
+use nexoravoice_core::engines::{espeak, piper, rhvoice};
 use nexoravoice_core::{
-    compute_waveform_buckets, encode_pcm16_processed, encode_pcm16_with_volume,
-    estimate_duration_secs, generate_sine_wav, load_config_from, normalize_lang_short, parse_wav,
+    compute_waveform_buckets, detect_curl, detect_ffmpeg, download_piper_voice_with_curl,
+    encode_pcm16_processed, encode_pcm16_with_volume, estimate_duration_secs,
+    export_audio_atomic, fetch_catalog_with_curl, generate_sine_wav, load_config_from,
+    normalize_lang_short, parse_voices_catalog, parse_wav, pitch_shift_wsola,
     reprocess_audio, resample_linear, sanitize_audio_filename, save_config_to, save_wav_atomic,
-    synthesize, AppConfig, DecodedWav, EngineKind, LanguageFilter, SynthesisRequest,
-    TargetSampleRate, VoiceError,
+    synthesize, AppConfig, DecodedWav, EngineKind, LanguageFilter, OutputFormat,
+    SynthesisRequest, TargetSampleRate, VoiceError,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -228,6 +230,7 @@ fn config_roundtrip_and_helpers() {
         pitch: 58,
         normalize_peak: true,
         target_sample_rate: TargetSampleRate::Hz48000,
+        output_format: OutputFormat::Flac,
         favorite_voices: vec!["espeak-ng:ru".to_string(), "espeak-ng:kk".to_string()],
         last_export_dir: Some(PathBuf::from("/tmp/export")),
         custom_piper_dirs: vec![PathBuf::from("/tmp/voices")],
@@ -241,6 +244,7 @@ fn config_roundtrip_and_helpers() {
     assert_eq!(loaded.pitch, 58);
     assert!(loaded.normalize_peak);
     assert_eq!(loaded.target_sample_rate, TargetSampleRate::Hz48000);
+    assert_eq!(loaded.output_format, OutputFormat::Flac);
     assert_eq!(loaded.favorite_voices.len(), 2);
 
     // Обратная совместимость со старым форматом конфига без новых полей.
@@ -249,6 +253,7 @@ fn config_roundtrip_and_helpers() {
     let legacy = load_config_from(&legacy_path);
     assert!(!legacy.normalize_peak);
     assert_eq!(legacy.target_sample_rate, TargetSampleRate::Native);
+    assert_eq!(legacy.output_format, OutputFormat::Wav);
     assert!(legacy.favorite_voices.is_empty());
 
     assert_eq!(normalize_lang_short("ru_RU"), "ru");
@@ -263,7 +268,7 @@ fn peak_normalization_and_linear_resampling() {
     // Тихий сигнал (−20 dBFS = амплитуда 0.1) должен нормализоваться примерно к −1.0 dBFS.
     let quiet = generate_sine_wav(22050, 440.0, 0.2, 0.1);
     let decoded = parse_wav(&quiet).unwrap();
-    let (_, stats_norm) = encode_pcm16_processed(&decoded, 1.0, true, None, 40);
+    let (_, stats_norm) = encode_pcm16_processed(&decoded, 1.0, true, None, 0.0, 40);
     assert!((stats_norm.peak_dbfs - (-1.0)).abs() < 0.2, "got {} dBFS", stats_norm.peak_dbfs);
     assert_eq!(stats_norm.clipped_samples, 0);
 
@@ -273,7 +278,7 @@ fn peak_normalization_and_linear_resampling() {
         channels: 1,
         samples: vec![0.0; 1600],
     };
-    let (_, stats_sil) = encode_pcm16_processed(&silence, 1.0, true, Some(48000), 16);
+    let (_, stats_sil) = encode_pcm16_processed(&silence, 1.0, true, Some(48000), 0.0, 16);
     assert_eq!(stats_sil.sample_rate, 48000);
     assert_eq!(stats_sil.peak_abs, 0.0);
     assert_eq!(stats_sil.frames, 4800);
@@ -418,7 +423,7 @@ fn real_espeak_ng_synthesis_ru_and_kk_when_installed() {
     assert_eq!(ru_audio.stats.channels, 1);
 
     // Мгновенный пересчёт на 48 кГц с нормализацией без повторного вызова espeak-ng.
-    let ru_48k = reprocess_audio(&ru_audio, 1.0, true, TargetSampleRate::Hz48000);
+    let ru_48k = reprocess_audio(&ru_audio, 1.0, true, TargetSampleRate::Hz48000, 50);
     assert_eq!(ru_48k.stats.sample_rate, 48000);
     assert!((ru_48k.stats.duration_secs - ru_audio.stats.duration_secs).abs() < 0.02);
     assert!((ru_48k.stats.peak_dbfs - (-1.0)).abs() < 0.25);
@@ -576,4 +581,290 @@ fn concurrent_atomic_wav_saves_and_model_card_variants() {
     let beta = voices.iter().find(|v| v.display_name == "beta").unwrap();
     assert!(alpha.license_note.contains("CC-BY-4.0"));
     assert!(beta.license_note.contains("Apache-2.0"));
+}
+
+#[test]
+fn wsola_pitch_shift_preserves_duration_and_shifts_frequency() {
+    let estimate_freq = |wav: &DecodedWav| -> f32 {
+        let mut crossings = 0usize;
+        // Пропускаем края, где действует огибающая окна.
+        let skip = wav.samples.len() / 8;
+        let slice = &wav.samples[skip..wav.samples.len() - skip];
+        for pair in slice.windows(2) {
+            if pair[0] <= 0.0 && pair[1] > 0.0 {
+                crossings += 1;
+            }
+        }
+        let dur = slice.len() as f32 / wav.sample_rate as f32;
+        crossings as f32 / dur
+    };
+
+    let base_bytes = generate_sine_wav(22050, 440.0, 0.5, 0.6);
+    let base = parse_wav(&base_bytes).unwrap();
+    let f_base = estimate_freq(&base);
+    assert!((f_base - 440.0).abs() < 15.0, "base={f_base}");
+
+    // Нейтральный сдвиг не изменяет данные.
+    let neutral = pitch_shift_wsola(&base, 0.0);
+    assert_eq!(neutral.samples.len(), base.samples.len());
+
+    // +7 полутонов (~659.25 Гц) при сохранении длительности.
+    let up = pitch_shift_wsola(&base, 7.0);
+    assert_eq!(up.sample_rate, base.sample_rate);
+    assert_eq!(up.samples.len(), base.samples.len());
+    let f_up = estimate_freq(&up);
+    assert!(f_up > 600.0 && f_up < 720.0, "expected ~659 Hz, got {f_up}");
+
+    // −5 полутонов (~329.63 Гц) при сохранении длительности.
+    let down = pitch_shift_wsola(&base, -5.0);
+    assert_eq!(down.samples.len(), base.samples.len());
+    let f_down = estimate_freq(&down);
+    assert!(f_down > 290.0 && f_down < 370.0, "expected ~330 Hz, got {f_down}");
+}
+
+#[cfg(unix)]
+#[test]
+fn rhvoice_voice_info_and_mock_cli_protocol() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new("nexoravoice-mock-rhvoice");
+    let anna_dir = tmp.0.join("anna");
+    fs::create_dir_all(&anna_dir).unwrap();
+    fs::write(
+        anna_dir.join("voice.info"),
+        "name=Anna\nlanguage=Russian\ngender=female\nformat=4\nrevision=1\n",
+    )
+    .unwrap();
+
+    let voices = rhvoice::scan_voices_in_dirs(std::slice::from_ref(&tmp.0));
+    assert_eq!(voices.len(), 1);
+    let voice = voices[0].clone();
+    assert_eq!(voice.engine, EngineKind::RhVoice);
+    assert_eq!(voice.lang_short, "ru");
+    assert_eq!(voice.display_name, "Anna");
+    assert!(voice
+        .status_note
+        .as_deref()
+        .is_some_and(|n| n.contains("казахского")));
+
+    let sample_wav = tmp.0.join("sample.wav");
+    fs::write(&sample_wav, generate_sine_wav(24000, 440.0, 0.2, 0.5)).unwrap();
+    let args_log = tmp.0.join("rh-args.txt");
+    let text_log = tmp.0.join("rh-in.txt");
+    let mock_bin = tmp.0.join("RHVoice-test");
+    let script = format!(
+        "#!/usr/bin/env bash\n\
+         set -euo pipefail\n\
+         printf '%s\\n' \"$@\" > '{args}'\n\
+         inp=\"\"; out=\"\"\n\
+         while [[ $# -gt 0 ]]; do\n\
+           case \"$1\" in\n\
+             -i) inp=\"$2\"; shift 2 ;;\n\
+             -o) out=\"$2\"; shift 2 ;;\n\
+             *) shift ;;\n\
+           esac\n\
+         done\n\
+         cp \"$inp\" '{text}'\n\
+         cp '{sample}' \"$out\"\n",
+        args = args_log.display(),
+        text = text_log.display(),
+        sample = sample_wav.display()
+    );
+    fs::write(&mock_bin, script).unwrap();
+    let mut perms = fs::metadata(&mock_bin).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&mock_bin, perms).unwrap();
+
+    let req = SynthesisRequest {
+        text: "Привет от тестовой заглушки RHVoice!".to_string(),
+        voice,
+        speed: 1.25,
+        volume: 1.0,
+        pitch: 65,
+        normalize_peak: false,
+        target_sample_rate: TargetSampleRate::Native,
+    };
+    let cancel = AtomicBool::new(false);
+    let raw = rhvoice::synthesize_raw_wav_with_binary(&mock_bin, &req, &cancel)
+        .expect("mock rhvoice synthesis");
+    let parsed = parse_wav(&raw).expect("valid rhvoice wav");
+    assert_eq!(parsed.sample_rate, 24000);
+
+    let logged_args = fs::read_to_string(&args_log).unwrap();
+    assert!(logged_args.contains("-p\nAnna"));
+    assert!(logged_args.contains("-r\n125"));
+    assert!(logged_args.contains("-t\n115"));
+    assert!(fs::read_to_string(&text_log)
+        .unwrap()
+        .contains("Привет от тестовой заглушки RHVoice!"));
+
+    let pre_cancel = AtomicBool::new(true);
+    assert!(matches!(
+        rhvoice::synthesize_raw_wav_with_binary(&mock_bin, &req, &pre_cancel).unwrap_err(),
+        VoiceError::Cancelled
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn piper_downloader_catalog_and_loopback_curl() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    // Проверка отклонения небезопасных путей (..) в каталоге.
+    let bad_json = br#"{
+        "bad": {
+            "language": {"code": "ru_RU"},
+            "files": {
+                "../evil.onnx": {"size_bytes": 10},
+                "ru_RU-bad.onnx.json": {"size_bytes": 10}
+            }
+        }
+    }"#;
+    assert!(parse_voices_catalog(bad_json).unwrap().is_empty());
+
+    let Some(curl) = detect_curl() else {
+        eprintln!("SKIP piper_downloader_catalog_and_loopback_curl: curl not installed");
+        return;
+    };
+
+    let catalog_json = r#"{
+        "en_US-demo-low": {
+            "key": "en_US-demo-low",
+            "name": "demo",
+            "quality": "low",
+            "num_speakers": 1,
+            "language": {"code": "en_US", "name_english": "English"},
+            "files": {
+                "en/en_US/demo/low/en_US-demo-low.onnx": {"size_bytes": 4},
+                "en/en_US/demo/low/en_US-demo-low.onnx.json": {"size_bytes": 80}
+            }
+        },
+        "kk_KZ-test-medium": {
+            "key": "kk_KZ-test-medium",
+            "name": "test",
+            "quality": "medium",
+            "num_speakers": 1,
+            "language": {"code": "kk_KZ", "name_native": "Қазақша"},
+            "files": {
+                "kk/kk_KZ/test/medium/kk_KZ-test-medium.onnx": {"size_bytes": 12},
+                "kk/kk_KZ/test/medium/kk_KZ-test-medium.onnx.json": {"size_bytes": 100},
+                "kk/kk_KZ/test/medium/MODEL_CARD": {"size_bytes": 30}
+            }
+        },
+        "ru_RU-sample-high": {
+            "key": "ru_RU-sample-high",
+            "name": "sample",
+            "quality": "high",
+            "num_speakers": 1,
+            "language": {"code": "ru_RU", "name_native": "Русский"},
+            "files": {
+                "ru/ru_RU/sample/high/ru_RU-sample-high.onnx": {"size_bytes": 16},
+                "ru/ru_RU/sample/high/ru_RU-sample-high.onnx.json": {"size_bytes": 100}
+            }
+        }
+    }"#;
+    let kk_cfg = r#"{"audio":{"sample_rate":22050,"quality":"medium"},"language":{"code":"kk_KZ","name_native":"Қазақша"},"dataset":"kk-test"}"#;
+    let kk_card = "# Test KZ\nLicense: CC-BY-4.0\n";
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let stop_srv = std::sync::Arc::clone(&stop);
+    listener.set_nonblocking(true).unwrap();
+
+    let catalog_owned = catalog_json.to_string();
+    let server = std::thread::spawn(move || {
+        while !stop_srv.load(std::sync::atomic::Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req_line = String::from_utf8_lossy(&buf[..n])
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
+                    let body: Vec<u8> = if req_line.contains("/voices.json") {
+                        catalog_owned.as_bytes().to_vec()
+                    } else if req_line.contains(".onnx.json") {
+                        kk_cfg.as_bytes().to_vec()
+                    } else if req_line.contains(".onnx") {
+                        b"FAKE_ONNX_MODEL".to_vec()
+                    } else if req_line.contains("MODEL_CARD") {
+                        kk_card.as_bytes().to_vec()
+                    } else {
+                        let resp = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp);
+                        continue;
+                    };
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(&body);
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let base_url = format!("http://{addr}");
+    let cancel = AtomicBool::new(false);
+    let catalog = fetch_catalog_with_curl(&curl, &format!("{base_url}/voices.json"), &cancel)
+        .expect("fetch loopback voices.json");
+    // Порядок сортировки: сначала RU, затем KK, затем EN.
+    assert_eq!(catalog[0].lang_short, "ru");
+    assert_eq!(catalog[1].lang_short, "kk");
+    assert_eq!(catalog[2].lang_short, "en");
+
+    let tmp = TempDir::new("nexoravoice-dl-test");
+    let installed_path =
+        download_piper_voice_with_curl(&curl, &base_url, &catalog[1], &tmp.0, &cancel)
+            .expect("download loopback voice");
+    assert!(installed_path.is_file());
+    let scanned = piper::scan_voices_in_dirs(std::slice::from_ref(&tmp.0));
+    assert_eq!(scanned.len(), 1);
+    assert_eq!(scanned[0].lang_short, "kk");
+    assert!(scanned[0].license_note.contains("CC-BY-4.0"));
+
+    // Проверка отмены до старта загрузки.
+    let pre_cancel = AtomicBool::new(true);
+    assert!(matches!(
+        download_piper_voice_with_curl(&curl, &base_url, &catalog[1], &tmp.0, &pre_cancel)
+            .unwrap_err(),
+        VoiceError::Cancelled
+    ));
+
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = server.join();
+}
+
+#[test]
+fn real_ffmpeg_compressed_export_flac_ogg_mp3_when_installed() {
+    if detect_ffmpeg().is_none() {
+        eprintln!("SKIP real_ffmpeg_compressed_export_flac_ogg_mp3_when_installed: ffmpeg not installed");
+        return;
+    }
+    let tmp = TempDir::new("nexoravoice-export");
+    let wav = generate_sine_wav(48000, 440.0, 0.35, 0.5);
+
+    for fmt in [OutputFormat::Flac, OutputFormat::Ogg, OutputFormat::Mp3] {
+        let out = tmp.0.join(format!("sample.{}", fmt.extension()));
+        let bytes = export_audio_atomic(&out, &wav, fmt, false).expect("export compressed audio");
+        assert!(bytes > 1000, "too small {} output: {bytes}", fmt.extension());
+        assert!(out.is_file());
+        // Проверка защиты от перезаписи.
+        assert!(matches!(
+            export_audio_atomic(&out, &wav, fmt, false).unwrap_err(),
+            VoiceError::FileAlreadyExists(_)
+        ));
+        let overwritten = export_audio_atomic(&out, &wav, fmt, true).expect("overwrite export");
+        assert!(overwritten > 1000);
+        eprintln!("OK ffmpeg export {}: {} bytes", fmt.extension().to_ascii_uppercase(), overwritten);
+    }
 }

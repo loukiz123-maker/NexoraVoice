@@ -174,7 +174,129 @@ pub fn encode_pcm16_with_volume(
     volume: f32,
     waveform_buckets: usize,
 ) -> (Vec<u8>, AudioStats) {
-    encode_pcm16_processed(decoded, volume, false, None, waveform_buckets)
+    encode_pcm16_processed(decoded, volume, false, None, 0.0, waveform_buckets)
+}
+
+/// Изменяет высоту тона на `semitones` (`-12.0..=+12.0`) с сохранением длительности
+/// методом Hann-windowed WSOLA (чистый Rust, без внешних библиотек).
+pub fn pitch_shift_wsola(decoded: &DecodedWav, semitones: f32) -> DecodedWav {
+    let st = semitones.clamp(-12.0, 12.0);
+    if st.abs() < 0.05 {
+        return decoded.clone();
+    }
+    let ch = decoded.channels.max(1) as usize;
+    let src_frames = decoded.samples.len() / ch;
+    let sr = decoded.sample_rate.max(8000) as usize;
+    let win_len = ((sr * 32) / 1000).clamp(256, 2048) & !1;
+    if src_frames <= win_len + 4 {
+        return decoded.clone();
+    }
+
+    let factor = 2.0_f64.powf(st as f64 / 12.0);
+    let stretched_frames = ((src_frames as f64) * factor).round().max((win_len + 1) as f64) as usize;
+    let syn_hop = win_len / 2;
+    let search_rad = ((sr * 8) / 1000).clamp(24, 384) as isize;
+    let ana_hop = syn_hop as f64 / factor;
+
+    let window: Vec<f32> = (0..win_len)
+        .map(|i| {
+            let phase = 2.0 * std::f32::consts::PI * (i as f32) / (win_len as f32);
+            0.5 * (1.0 - phase.cos())
+        })
+        .collect();
+
+    let mut out = vec![0.0_f32; stretched_frames * ch];
+    let mut weight = vec![0.0_f32; stretched_frames];
+
+    let max_start = src_frames.saturating_sub(win_len) as isize;
+    let mut prev_pos: usize = 0;
+    let mut out_pos: usize = 0;
+    let mut grain_idx: usize = 0;
+
+    while out_pos < stretched_frames {
+        let best_pos = if grain_idx == 0 {
+            0usize
+        } else {
+            let nom = (grain_idx as f64 * ana_hop).round() as isize;
+            let ref_start = (prev_pos + syn_hop).min(src_frames.saturating_sub(syn_hop));
+            let lo = (nom - search_rad).clamp(0, max_start);
+            let hi = (nom + search_rad).clamp(0, max_start);
+
+            let mut best = nom.clamp(0, max_start) as usize;
+            let mut best_score = f32::NEG_INFINITY;
+
+            // Ищем фазово-согласованное положение по взаимной корреляции перекрытия (по каналу 0).
+            for cand in lo..=hi {
+                let c = cand as usize;
+                let mut dot = 0.0_f32;
+                let mut energy = 1e-6_f32;
+                let mut k = 0;
+                while k < syn_hop {
+                    let r = decoded.samples[(ref_start + k) * ch];
+                    let s = decoded.samples[(c + k) * ch];
+                    dot += r * s;
+                    energy += s * s;
+                    k += 2;
+                }
+                let score = dot / energy.sqrt();
+                if score > best_score {
+                    best_score = score;
+                    best = c;
+                }
+            }
+            best
+        };
+
+        let copy_len = win_len.min(stretched_frames - out_pos).min(src_frames - best_pos);
+        for j in 0..copy_len {
+            let w = window[j];
+            let oi = out_pos + j;
+            weight[oi] += w;
+            for c in 0..ch {
+                out[oi * ch + c] += decoded.samples[(best_pos + j) * ch + c] * w;
+            }
+        }
+
+        prev_pos = best_pos;
+        out_pos = out_pos.saturating_add(syn_hop);
+        grain_idx += 1;
+    }
+
+    for i in 0..stretched_frames {
+        let w = weight[i];
+        if w > 1e-4 {
+            let inv = 1.0 / w;
+            for c in 0..ch {
+                out[i * ch + c] *= inv;
+            }
+        }
+    }
+
+    // Возвращаем исходное число кадров (и исходную длительность) линейной интерполяцией.
+    let mut final_samples = Vec::with_capacity(src_frames * ch);
+    let last_stretched = (stretched_frames - 1) as f64;
+    let ratio = if src_frames > 1 {
+        last_stretched / (src_frames - 1) as f64
+    } else {
+        0.0
+    };
+    for i in 0..src_frames {
+        let pos = (i as f64 * ratio).min(last_stretched);
+        let idx0 = pos.floor() as usize;
+        let idx1 = (idx0 + 1).min(stretched_frames - 1);
+        let frac = (pos - idx0 as f64) as f32;
+        for c in 0..ch {
+            let s0 = out[idx0 * ch + c];
+            let s1 = out[idx1 * ch + c];
+            final_samples.push(s0 + (s1 - s0) * frac);
+        }
+    }
+
+    DecodedWav {
+        sample_rate: decoded.sample_rate,
+        channels: decoded.channels,
+        samples: final_samples,
+    }
 }
 
 /// Передискретизация аудио линейной интерполяцией с сохранением числа каналов.
@@ -211,21 +333,31 @@ pub fn resample_linear(decoded: &DecodedWav, target_sr: u32) -> DecodedWav {
     }
 }
 
-/// Полная обработка PCM-буфера: опциональная передискретизация, опциональная
-/// пиковая нормализация до −1.0 dBFS, масштабирование громкости и кодирование в PCM 16-bit WAV.
+/// Полная обработка PCM-буфера: опциональный WSOLA сдвиг высоты тона,
+/// опциональная передискретизация, опциональная пиковая нормализация до −1.0 dBFS,
+/// масштабирование громкости и кодирование в PCM 16-bit WAV.
 pub fn encode_pcm16_processed(
     decoded: &DecodedWav,
     volume: f32,
     normalize_peak: bool,
     target_sample_rate: Option<u32>,
+    pitch_shift_semitones: f32,
     waveform_buckets: usize,
 ) -> (Vec<u8>, AudioStats) {
-    let owned_resampled;
-    let working = if let Some(sr) = target_sample_rate {
-        owned_resampled = resample_linear(decoded, sr);
-        &owned_resampled
+    let owned_pitched;
+    let after_pitch = if pitch_shift_semitones.abs() >= 0.05 {
+        owned_pitched = pitch_shift_wsola(decoded, pitch_shift_semitones);
+        &owned_pitched
     } else {
         decoded
+    };
+
+    let owned_resampled;
+    let working = if let Some(sr) = target_sample_rate {
+        owned_resampled = resample_linear(after_pitch, sr);
+        &owned_resampled
+    } else {
+        after_pitch
     };
 
     let norm_gain = if normalize_peak {

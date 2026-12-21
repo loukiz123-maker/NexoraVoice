@@ -18,18 +18,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Install Linux GUI, Wayland/X11 libs, desktop-file-utils, and espeak-ng
+      - name: Install Linux GUI, Wayland/X11 libs, desktop-file-utils, espeak-ng, ffmpeg, and curl
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libwayland-dev libxkbcommon-dev \
             libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
-            libgl1-mesa-dev libdbus-1-dev espeak-ng desktop-file-utils
+            libgl1-mesa-dev libdbus-1-dev espeak-ng ffmpeg curl desktop-file-utils
 
-      - name: Show installed espeak-ng version and RU/KZ voices
+      - name: Show installed espeak-ng and ffmpeg versions
         run: |
           espeak-ng --version
           espeak-ng --voices | grep -E "^\s*[0-9]+\s+(ru|kk)\b" || true
+          ffmpeg -version | head -n 1
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@v1
@@ -40,7 +41,7 @@ jobs:
       - name: Cache Cargo registry & target
         uses: Swatinem/rust-cache@v2
 
-      - name: Run unit & integration tests (incl. real espeak-ng RU/KZ WAV synthesis)
+      - name: Run unit & integration tests (incl. espeak-ng, ffmpeg, WSOLA pitch, RHVoice mock, curl downloader)
         run: cargo test --workspace -- --nocapture
 
       - name: Run clippy
@@ -49,7 +50,7 @@ jobs:
       - name: Build release binary
         run: cargo build --release --workspace
 
-      - name: End-to-end release binary CLI check & real RU/KZ 48kHz WAV synthesis
+      - name: End-to-end release binary CLI check & RU/KZ WAV/FLAC/OGG/MP3 synthesis
         run: |
           set -euo pipefail
           BIN="./target/release/nexoravoice"
@@ -69,13 +70,31 @@ jobs:
             --sample-rate 48000 \
             --normalize \
             --out /tmp/nv-samples/nexoravoice-sample-kk-48k.wav
+          "$BIN" --synthesize \
+            --voice espeak-ng:ru \
+            --text "Проверка сжатого экспорта FLAC, OGG и MP3 в NexoraVoice." \
+            --sample-rate 48000 \
+            --normalize \
+            --out /tmp/nv-samples/nexoravoice-sample-ru.flac
+          "$BIN" --synthesize \
+            --voice espeak-ng:ru \
+            --text "Проверка сжатого экспорта FLAC, OGG и MP3 в NexoraVoice." \
+            --sample-rate 48000 \
+            --normalize \
+            --out /tmp/nv-samples/nexoravoice-sample-ru.ogg
+          "$BIN" --synthesize \
+            --voice espeak-ng:ru \
+            --text "Проверка сжатого экспорта FLAC, OGG и MP3 в NexoraVoice." \
+            --sample-rate 48000 \
+            --normalize \
+            --out /tmp/nv-samples/nexoravoice-sample-ru.mp3
           # Убеждаемся, что без --force перезапись отклоняется.
           if "$BIN" --synthesize --voice espeak-ng:ru --text "Тест" --out /tmp/nv-samples/nexoravoice-sample-ru-48k.wav; then
             echo "ERROR: overwrite unexpectedly succeeded without --force" >&2
             exit 1
           fi
           python3 - <<'PY'
-          import math, struct, wave
+          import math, struct, subprocess, wave
           for name in ("nexoravoice-sample-ru-48k.wav", "nexoravoice-sample-kk-48k.wav"):
               path = f"/tmp/nv-samples/{name}"
               with wave.open(path, "rb") as w:
@@ -87,6 +106,19 @@ jobs:
               dbfs = 20.0 * math.log10(peak) if peak > 1e-6 else -96.0
               assert -1.3 <= dbfs <= -0.7, (name, dbfs)
               print(f"VERIFIED {name}: {nf/sr:.2f}s, {sr} Hz, mono 16-bit, peak {dbfs:.2f} dBFS")
+          for name, expected_codec in (
+              ("nexoravoice-sample-ru.flac", "flac"),
+              ("nexoravoice-sample-ru.ogg", "vorbis"),
+              ("nexoravoice-sample-ru.mp3", "mp3"),
+          ):
+              path = f"/tmp/nv-samples/{name}"
+              codec = subprocess.check_output(
+                  ["ffprobe", "-v", "error", "-select_streams", "a:0",
+                   "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", path],
+                  text=True,
+              ).strip()
+              assert codec == expected_codec, (name, codec, expected_codec)
+              print(f"VERIFIED {name}: codec={codec}")
           PY
 
       - name: Verify install/uninstall scripts preserve user config and voice models
@@ -113,9 +145,9 @@ jobs:
           test -f "$FAKE_HOME/.local/share/piper/voices/keep.onnx"
           echo "PACKAGING_OK"
 
-      - name: Upload short synthesized RU/KZ WAV samples
+      - name: Upload short synthesized RU/KZ audio samples (WAV, FLAC, OGG, MP3)
         uses: actions/upload-artifact@v7
         with:
           name: nexoravoice-ci-samples
-          path: /tmp/nv-samples/*.wav
+          path: /tmp/nv-samples/*
           retention-days: 14

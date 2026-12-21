@@ -6,6 +6,7 @@ use std::path::PathBuf;
 pub enum EngineKind {
     EspeakNg,
     Piper,
+    RhVoice,
 }
 
 impl EngineKind {
@@ -13,6 +14,7 @@ impl EngineKind {
         match self {
             Self::EspeakNg => "espeak-ng",
             Self::Piper => "Piper (нейросетевой)",
+            Self::RhVoice => "RHVoice",
         }
     }
 
@@ -22,6 +24,7 @@ impl EngineKind {
             Self::Piper => {
                 "GPL-3.0-or-later (движок piper1-gpl); лицензия каждого голоса зависит от MODEL_CARD и цепочки обучающих датасетов"
             }
+            Self::RhVoice => "GPL-2.0 (движок RHVoice); лицензии голосов зависят от их пакетов",
         }
     }
 
@@ -29,13 +32,20 @@ impl EngineKind {
         match self {
             Self::EspeakNg => "На Arch Linux / CachyOS: sudo pacman -S espeak-ng",
             Self::Piper => {
-                "Установите piper-tts (OHF-Voice/piper1-gpl) и скачайте локальные модели .onnx + .onnx.json в ~/.local/share/piper/voices (инструкция в README.md)."
+                "Установите piper-tts (OHF-Voice/piper1-gpl) и локальные модели .onnx + .onnx.json в ~/.local/share/piper/voices (либо используйте встроенный загрузчик по кнопке «Скачать модели Piper...»)."
+            }
+            Self::RhVoice => {
+                "Установите RHVoice-test и русские голосовые пакеты в /usr/share/RHVoice/voices или ~/.local/share/RHVoice/voices (например, из AUR). Важно: казахского языка (kk) в RHVoice нет."
             }
         }
     }
 
     pub fn supports_pitch(self) -> bool {
-        matches!(self, Self::EspeakNg)
+        matches!(self, Self::EspeakNg | Self::Piper | Self::RhVoice)
+    }
+
+    pub fn uses_dsp_pitch(self) -> bool {
+        matches!(self, Self::Piper)
     }
 
     pub fn quality_note_ru(self) -> &'static str {
@@ -44,10 +54,19 @@ impl EngineKind {
                 "Формантный синтез: очень лёгкий и быстрый, полностью офлайн, но звучит механически (не как живой диктор). Подходит для черновой озвучки и проверки таймингов."
             }
             Self::Piper => {
-                "Локальный нейросетевой синтез (ONNX): звучание зависит от конкретной установленной модели; оценивайте качество на своём тексте перед публикацией."
+                "Локальный нейросетевой синтез (ONNX): звучание зависит от конкретной установленной модели. Высота тона регулируется локальным DSP-сдвигом (±6 полутонов)."
+            }
+            Self::RhVoice => {
+                "Локальный синтез речи RHVoice (GPL-2.0): есть русские голоса, но отсутствует казахский язык (kk)."
             }
         }
     }
+}
+
+/// Преобразует значение ползунка высоты тона (`0..=99`, нейтральное `50`) в полутоны (`-6.0..=+5.88`).
+pub fn pitch_to_semitones(pitch: u8) -> f32 {
+    let clamped = pitch.clamp(0, 99) as f32;
+    (clamped - 50.0) / 50.0 * 6.0
 }
 
 #[derive(Debug, Clone)]

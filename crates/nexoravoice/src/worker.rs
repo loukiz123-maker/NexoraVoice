@@ -1,7 +1,8 @@
 use eframe::egui;
 use nexoravoice_core::{
-    detect_player, discover_engines, discover_voices, save_wav_atomic, synthesize, EngineInfo,
-    PlayerInfo, SynthesisRequest, SynthesizedAudio, VoiceError, VoiceInfo,
+    detect_ffmpeg, detect_player, discover_engines, discover_voices, download_piper_voice_https,
+    export_audio_atomic, fetch_catalog_https, synthesize, EngineInfo, OutputFormat, PlayerInfo,
+    RemotePiperVoice, SynthesisRequest, SynthesizedAudio, VoiceError, VoiceInfo,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,7 @@ pub enum WorkerEvent {
         engines: Vec<EngineInfo>,
         voices: Vec<VoiceInfo>,
         player: Option<PlayerInfo>,
+        ffmpeg_installed: bool,
     },
     SynthesisDone {
         job_id: u64,
@@ -33,12 +35,21 @@ pub enum WorkerEvent {
     Saved {
         path: PathBuf,
         bytes: usize,
+        format: OutputFormat,
     },
     OverwriteNeeded {
         path: PathBuf,
         wav_bytes: Vec<u8>,
+        format: OutputFormat,
     },
     SaveFailed(VoiceError),
+    CatalogLoaded(Vec<RemotePiperVoice>),
+    CatalogFailed(VoiceError),
+    ModelDownloaded {
+        key: String,
+        path: PathBuf,
+    },
+    ModelDownloadFailed(VoiceError),
 }
 
 pub struct WorkerPool {
@@ -47,10 +58,13 @@ pub struct WorkerPool {
     ctx: egui::Context,
     synth_job_id: u64,
     active_cancel: Option<Arc<AtomicBool>>,
+    dl_cancel: Option<Arc<AtomicBool>>,
     discover_busy: bool,
     synth_busy: bool,
     synth_engine_label: Option<String>,
     save_busy: bool,
+    dl_busy: bool,
+    dl_label: Option<String>,
 }
 
 impl WorkerPool {
@@ -62,22 +76,32 @@ impl WorkerPool {
             ctx,
             synth_job_id: 0,
             active_cancel: None,
+            dl_cancel: None,
             discover_busy: false,
             synth_busy: false,
             synth_engine_label: None,
             save_busy: false,
+            dl_busy: false,
+            dl_label: None,
         }
+    }
+
+    pub fn is_download_busy(&self) -> bool {
+        self.dl_busy
     }
 
     pub fn busy_label(&self) -> Option<String> {
         if self.synth_busy {
-            let eng = self
-                .synth_engine_label
-                .as_deref()
-                .unwrap_or("TTS");
+            let eng = self.synth_engine_label.as_deref().unwrap_or("TTS");
             Some(format!("Синтез речи ({eng})..."))
         } else if self.save_busy {
-            Some("Сохранение WAV-файла...".to_string())
+            Some("Сохранение аудиофайла...".to_string())
+        } else if self.dl_busy {
+            Some(
+                self.dl_label
+                    .clone()
+                    .unwrap_or_else(|| "Загрузка модели Piper...".to_string()),
+            )
         } else if self.discover_busy {
             Some("Поиск локальных движков и голосов...".to_string())
         } else {
@@ -94,7 +118,6 @@ impl WorkerPool {
                 }
                 WorkerEvent::SynthesisDone { job_id, .. }
                 | WorkerEvent::SynthesisFailed { job_id, .. } => {
-                    // Отбрасываем устаревший результат от отменённой/перезапущенной задачи.
                     if *job_id != self.synth_job_id {
                         continue;
                     }
@@ -106,6 +129,14 @@ impl WorkerPool {
                 | WorkerEvent::OverwriteNeeded { .. }
                 | WorkerEvent::SaveFailed(_) => {
                     self.save_busy = false;
+                }
+                WorkerEvent::CatalogLoaded(_)
+                | WorkerEvent::CatalogFailed(_)
+                | WorkerEvent::ModelDownloaded { .. }
+                | WorkerEvent::ModelDownloadFailed(_) => {
+                    self.dl_busy = false;
+                    self.dl_label = None;
+                    self.dl_cancel = None;
                 }
             }
             events.push(ev);
@@ -122,6 +153,14 @@ impl WorkerPool {
         self.synth_engine_label = None;
     }
 
+    pub fn cancel_download(&mut self) {
+        if let Some(flag) = self.dl_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        self.dl_busy = false;
+        self.dl_label = None;
+    }
+
     pub fn discover_async(&mut self, custom_piper_dirs: Vec<PathBuf>) {
         self.discover_busy = true;
         let tx = self.tx.clone();
@@ -130,18 +169,18 @@ impl WorkerPool {
             let engines = discover_engines(&custom_piper_dirs);
             let voices = discover_voices(&custom_piper_dirs);
             let player = detect_player();
+            let ffmpeg_installed = detect_ffmpeg().is_some();
             let _ = tx.send(WorkerEvent::DiscoveryDone {
                 engines,
                 voices,
                 player,
+                ffmpeg_installed,
             });
             ctx.request_repaint();
         });
     }
 
     pub fn synthesize_async(&mut self, req: SynthesisRequest, after: AfterSynthesis) -> u64 {
-        // Если предыдущая задача ещё идёт — отменяем её отдельным флагом,
-        // чтобы новый запуск не снял флаг отмены со старого потока.
         if let Some(prev_flag) = self.active_cancel.take() {
             prev_flag.store(true, Ordering::Relaxed);
         }
@@ -172,24 +211,81 @@ impl WorkerPool {
         job_id
     }
 
-    pub fn save_wav_async(&mut self, path: PathBuf, wav_bytes: Vec<u8>, allow_overwrite: bool) {
+    pub fn save_audio_async(
+        &mut self,
+        path: PathBuf,
+        wav_bytes: Vec<u8>,
+        format: OutputFormat,
+        allow_overwrite: bool,
+    ) {
         self.save_busy = true;
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         thread::spawn(move || {
-            let len = wav_bytes.len();
-            match save_wav_atomic(&path, &wav_bytes, allow_overwrite) {
-                Ok(()) => {
-                    let _ = tx.send(WorkerEvent::Saved { path, bytes: len });
+            match export_audio_atomic(&path, &wav_bytes, format, allow_overwrite) {
+                Ok(bytes) => {
+                    let _ = tx.send(WorkerEvent::Saved {
+                        path,
+                        bytes,
+                        format,
+                    });
                 }
                 Err(VoiceError::FileAlreadyExists(p)) => {
                     let _ = tx.send(WorkerEvent::OverwriteNeeded {
                         path: p,
                         wav_bytes,
+                        format,
                     });
                 }
                 Err(err) => {
                     let _ = tx.send(WorkerEvent::SaveFailed(err));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn fetch_piper_catalog_async(&mut self) {
+        if let Some(prev) = self.dl_cancel.take() {
+            prev.store(true, Ordering::Relaxed);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.dl_cancel = Some(Arc::clone(&cancel));
+        self.dl_busy = true;
+        self.dl_label = Some("Загрузка каталога моделей Piper...".to_string());
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        thread::spawn(move || {
+            match fetch_catalog_https(&cancel) {
+                Ok(list) => {
+                    let _ = tx.send(WorkerEvent::CatalogLoaded(list));
+                }
+                Err(err) => {
+                    let _ = tx.send(WorkerEvent::CatalogFailed(err));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn download_piper_voice_async(&mut self, voice: RemotePiperVoice, dest_dir: PathBuf) {
+        if let Some(prev) = self.dl_cancel.take() {
+            prev.store(true, Ordering::Relaxed);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.dl_cancel = Some(Arc::clone(&cancel));
+        self.dl_busy = true;
+        self.dl_label = Some(format!("Скачивание модели {}...", voice.key));
+        let key = voice.key.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        thread::spawn(move || {
+            match download_piper_voice_https(&voice, &dest_dir, &cancel) {
+                Ok(path) => {
+                    let _ = tx.send(WorkerEvent::ModelDownloaded { key, path });
+                }
+                Err(err) => {
+                    let _ = tx.send(WorkerEvent::ModelDownloadFailed(err));
                 }
             }
             ctx.request_repaint();
