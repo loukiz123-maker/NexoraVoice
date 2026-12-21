@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=NexoraVoice
+GenericName=Озвучивание текста
+GenericName[en]=Text to Speech
+Comment=Самостоятельная локальная программа на Rust для озвучивания текста (espeak-ng и Piper)
+Comment[en]=Standalone local Rust text-to-speech app (espeak-ng and Piper)
+Exec=nexoravoice %f
+Icon=nexoravoice
+Terminal=false
+Categories=AudioVideo;Audio;Utility;
+MimeType=text/plain;
+Keywords=TTS;озвучивание;синтез;речь;голос;espeak;piper;wav;nexora;
+StartupNotify=true
+StartupWMClass=nexoravoice

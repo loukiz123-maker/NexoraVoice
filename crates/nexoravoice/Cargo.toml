@@ -1,0 +1,18 @@
+[package]
+name = "nexoravoice"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Standalone local text-to-speech desktop app for Arch Linux / CachyOS and KDE Plasma"
+
+[[bin]]
+name = "nexoravoice"
+path = "src/main.rs"
+
+[dependencies]
+nexoravoice-core = { path = "../nexoravoice-core" }
+eframe.workspace = true
+rfd.workspace = true
+image.workspace = true
+env_logger.workspace = true
