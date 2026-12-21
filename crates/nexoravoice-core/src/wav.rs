@@ -171,13 +171,83 @@ pub fn encode_pcm16_with_volume(
     volume: f32,
     waveform_buckets: usize,
 ) -> (Vec<u8>, AudioStats) {
-    let gain = volume.clamp(0.0, 2.0);
+    encode_pcm16_processed(decoded, volume, false, None, waveform_buckets)
+}
+
+/// Передискретизация аудио линейной интерполяцией с сохранением числа каналов.
+pub fn resample_linear(decoded: &DecodedWav, target_sr: u32) -> DecodedWav {
+    let src_sr = decoded.sample_rate.max(1);
+    let dst_sr = target_sr.clamp(8000, 96000);
+    let ch = decoded.channels.max(1) as usize;
+    let src_frames = decoded.samples.len() / ch;
+    if src_sr == dst_sr || src_frames <= 1 {
+        return decoded.clone();
+    }
+
+    let ratio = dst_sr as f64 / src_sr as f64;
+    let dst_frames = ((src_frames as f64) * ratio).round().max(1.0) as usize;
+    let mut out = Vec::with_capacity(dst_frames * ch);
+    let last_src = (src_frames - 1) as f64;
+
+    for i in 0..dst_frames {
+        let src_pos = (i as f64 / ratio).min(last_src);
+        let idx0 = src_pos.floor() as usize;
+        let idx1 = (idx0 + 1).min(src_frames - 1);
+        let frac = (src_pos - idx0 as f64) as f32;
+        for c in 0..ch {
+            let s0 = decoded.samples[idx0 * ch + c];
+            let s1 = decoded.samples[idx1 * ch + c];
+            out.push(s0 + (s1 - s0) * frac);
+        }
+    }
+
+    DecodedWav {
+        sample_rate: dst_sr,
+        channels: decoded.channels,
+        samples: out,
+    }
+}
+
+/// Полная обработка PCM-буфера: опциональная передискретизация, опциональная
+/// пиковая нормализация до −1.0 dBFS, масштабирование громкости и кодирование в PCM 16-bit WAV.
+pub fn encode_pcm16_processed(
+    decoded: &DecodedWav,
+    volume: f32,
+    normalize_peak: bool,
+    target_sample_rate: Option<u32>,
+    waveform_buckets: usize,
+) -> (Vec<u8>, AudioStats) {
+    let owned_resampled;
+    let working = if let Some(sr) = target_sample_rate {
+        owned_resampled = resample_linear(decoded, sr);
+        &owned_resampled
+    } else {
+        decoded
+    };
+
+    let norm_gain = if normalize_peak {
+        let raw_peak = working
+            .samples
+            .iter()
+            .fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+        if raw_peak > 1e-4 {
+            // Целевой пик: −1.0 dBFS (~0.89125) для безопасного запаса перед монтажом.
+            let target_peak = 10.0_f32.powf(-1.0 / 20.0);
+            target_peak / raw_peak
+        } else {
+            1.0
+        }
+    } else {
+        1.0
+    };
+
+    let gain = norm_gain * volume.clamp(0.0, 2.0);
     let mut clipped: u64 = 0;
     let mut peak: f32 = 0.0;
-    let mut pcm_bytes = Vec::with_capacity(decoded.samples.len() * 2);
+    let mut pcm_bytes = Vec::with_capacity(working.samples.len() * 2);
 
-    let mut scaled_abs = Vec::with_capacity(decoded.samples.len());
-    for &s in &decoded.samples {
+    let mut scaled_abs = Vec::with_capacity(working.samples.len());
+    for &s in &working.samples {
         let boosted = s * gain;
         if boosted.abs() > 1.0 {
             clipped = clipped.saturating_add(1);
@@ -193,13 +263,13 @@ pub fn encode_pcm16_with_volume(
     }
 
     let wav_bytes = build_pcm16_wav_header(
-        decoded.sample_rate,
-        decoded.channels,
+        working.sample_rate,
+        working.channels,
         pcm_bytes,
     );
 
-    let frames = (decoded.samples.len() as u64) / (decoded.channels.max(1) as u64);
-    let duration_secs = frames as f32 / decoded.sample_rate.max(1) as f32;
+    let frames = (working.samples.len() as u64) / (working.channels.max(1) as u64);
+    let duration_secs = frames as f32 / working.sample_rate.max(1) as f32;
     let peak_dbfs = if peak > 1e-6 {
         20.0 * peak.log10()
     } else {
@@ -208,8 +278,8 @@ pub fn encode_pcm16_with_volume(
     let waveform = compute_waveform_buckets(&scaled_abs, waveform_buckets.max(16));
 
     let stats = AudioStats {
-        sample_rate: decoded.sample_rate,
-        channels: decoded.channels,
+        sample_rate: working.sample_rate,
+        channels: working.channels,
         bits_per_sample: 16,
         frames,
         duration_secs,

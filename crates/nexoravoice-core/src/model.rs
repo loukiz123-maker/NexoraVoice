@@ -94,6 +94,37 @@ impl VoiceInfo {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetSampleRate {
+    #[default]
+    Native,
+    Hz44100,
+    Hz48000,
+}
+
+impl TargetSampleRate {
+    pub fn as_opt_hz(self) -> Option<u32> {
+        match self {
+            Self::Native => None,
+            Self::Hz44100 => Some(44100),
+            Self::Hz48000 => Some(48000),
+        }
+    }
+
+    pub fn label_ru(self) -> &'static str {
+        match self {
+            Self::Native => "Исходная частота движка",
+            Self::Hz44100 => "44 100 Гц (аудио)",
+            Self::Hz48000 => "48 000 Гц (видео / NexoraStudio)",
+        }
+    }
+
+    pub fn all() -> [Self; 3] {
+        [Self::Native, Self::Hz44100, Self::Hz48000]
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SynthesisRequest {
     pub text: String,
@@ -104,6 +135,10 @@ pub struct SynthesisRequest {
     pub volume: f32,
     /// Высота тона для `espeak-ng` (`0`..=`99`, по умолчанию `50`).
     pub pitch: u8,
+    /// Нормализовать пиковый уровень до −1.0 dBFS перед применением громкости.
+    pub normalize_peak: bool,
+    /// Целевая частота дискретизации выходного WAV.
+    pub target_sample_rate: TargetSampleRate,
 }
 
 impl SynthesisRequest {
@@ -142,6 +177,9 @@ pub struct SynthesizedAudio {
     pub voice_id: String,
     pub voice_label: String,
     pub engine: EngineKind,
+    /// Необработанные декодированные сэмплы для мгновенного пересчёта громкости,
+    /// нормализации и частоты дискретизации без повторного запуска движка TTS.
+    pub raw_decoded: crate::wav::DecodedWav,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -8,13 +8,15 @@ use eframe::egui::{
     Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2,
 };
 use nexoravoice_core::{
-    estimate_duration_secs, format_bytes_ru, format_duration_ru, load_config,
+    estimate_duration_secs, format_bytes_ru, format_duration_ru, load_config, reprocess_audio,
     sanitize_audio_filename, save_config, start_playback, AppConfig, EngineInfo, EngineKind,
-    LanguageFilter, PlaybackHandle, PlayerInfo, SynthesisRequest, SynthesizedAudio, VoiceInfo,
+    LanguageFilter, PlaybackHandle, PlayerInfo, SynthesisRequest, SynthesizedAudio,
+    TargetSampleRate, VoiceInfo,
 };
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 const LOGO_PNG: &[u8] = include_bytes!("../../../assets/icons/nexoravoice-128.png");
 const MAX_TEXT_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -33,15 +35,20 @@ pub struct NexoraVoiceApp {
 
     text: String,
     lang_filter: LanguageFilter,
+    favorites_only: bool,
     voice_search: String,
     selected_voice_id: Option<String>,
     speed: f32,
     volume: f32,
     pitch: u8,
+    normalize_peak: bool,
+    target_sample_rate: TargetSampleRate,
 
-    /// Ключ параметров, для которых был синтезирован `last_audio`.
+    /// Ключ базовых параметров синтеза (без громкости/нормализации/частоты,
+    /// так как они мгновенно пересчитываются локально из `raw_decoded`).
     last_synth_key: Option<SynthKey>,
     last_audio: Option<SynthesizedAudio>,
+    last_saved_path: Option<PathBuf>,
     playback: Option<PlaybackHandle>,
     active_player_name: Option<String>,
 
@@ -56,17 +63,15 @@ struct SynthKey {
     text: String,
     voice_id: String,
     speed_milli: i32,
-    volume_milli: i32,
     pitch: u8,
 }
 
 impl SynthKey {
-    fn from_state(text: &str, voice_id: &str, speed: f32, volume: f32, pitch: u8) -> Self {
+    fn from_state(text: &str, voice_id: &str, speed: f32, pitch: u8) -> Self {
         Self {
             text: text.to_string(),
             voice_id: voice_id.to_string(),
             speed_milli: (speed * 1000.0).round() as i32,
-            volume_milli: (volume * 1000.0).round() as i32,
             pitch,
         }
     }
@@ -93,6 +98,8 @@ impl NexoraVoiceApp {
             speed: config.speed,
             volume: config.volume,
             pitch: config.pitch,
+            normalize_peak: config.normalize_peak,
+            target_sample_rate: config.target_sample_rate,
             selected_voice_id: config.last_voice_id.clone(),
             config,
             worker,
@@ -103,9 +110,11 @@ impl NexoraVoiceApp {
             discovery_done: false,
             text: String::new(),
             lang_filter: LanguageFilter::All,
+            favorites_only: false,
             voice_search: String::new(),
             last_synth_key: None,
             last_audio: None,
+            last_saved_path: None,
             playback: None,
             active_player_name: None,
             status_message: None,
@@ -158,9 +167,32 @@ impl NexoraVoiceApp {
             &self.text,
             &voice.id,
             self.speed,
-            self.volume,
             self.pitch,
         ))
+    }
+
+    fn reprocess_last_audio(&mut self) {
+        if let Some(prev) = &self.last_audio {
+            self.last_audio = Some(reprocess_audio(
+                prev,
+                self.volume,
+                self.normalize_peak,
+                self.target_sample_rate,
+            ));
+        }
+    }
+
+    fn is_favorite(&self, voice_id: &str) -> bool {
+        self.config.favorite_voices.iter().any(|id| id == voice_id)
+    }
+
+    fn toggle_favorite(&mut self, voice_id: &str) {
+        if let Some(pos) = self.config.favorite_voices.iter().position(|id| id == voice_id) {
+            self.config.favorite_voices.remove(pos);
+        } else {
+            self.config.favorite_voices.push(voice_id.to_string());
+        }
+        self.config_dirty = true;
     }
 
     fn start_listen(&mut self) {
@@ -177,7 +209,7 @@ impl NexoraVoiceApp {
             self.active_player_name = None;
         }
 
-        let key = SynthKey::from_state(&self.text, &voice.id, self.speed, self.volume, self.pitch);
+        let key = SynthKey::from_state(&self.text, &voice.id, self.speed, self.pitch);
         if self.last_synth_key.as_ref() == Some(&key) {
             if let Some(audio) = &self.last_audio {
                 let bytes = audio.wav_bytes.clone();
@@ -192,6 +224,8 @@ impl NexoraVoiceApp {
             speed: self.speed,
             volume: self.volume,
             pitch: self.pitch,
+            normalize_peak: self.normalize_peak,
+            target_sample_rate: self.target_sample_rate,
         };
         self.status_message = None;
         self.worker.synthesize_async(req, AfterSynthesis::Play);
@@ -207,7 +241,7 @@ impl NexoraVoiceApp {
             return;
         }
 
-        let key = SynthKey::from_state(&self.text, &voice.id, self.speed, self.volume, self.pitch);
+        let key = SynthKey::from_state(&self.text, &voice.id, self.speed, self.pitch);
         if self.last_synth_key.as_ref() == Some(&key) && self.last_audio.is_some() {
             self.prompt_save_wav_dialog();
             return;
@@ -219,6 +253,8 @@ impl NexoraVoiceApp {
             speed: self.speed,
             volume: self.volume,
             pitch: self.pitch,
+            normalize_peak: self.normalize_peak,
+            target_sample_rate: self.target_sample_rate,
         };
         self.status_message = None;
         self.worker
@@ -347,6 +383,8 @@ impl NexoraVoiceApp {
         self.config.speed = self.speed;
         self.config.volume = self.volume;
         self.config.pitch = self.pitch;
+        self.config.normalize_peak = self.normalize_peak;
+        self.config.target_sample_rate = self.target_sample_rate;
         self.config.last_voice_id = self.selected_voice_id.clone();
         self.config.last_engine = self.current_voice().map(|v| v.engine);
         let _ = save_config(&self.config);
@@ -411,6 +449,7 @@ impl NexoraVoiceApp {
                     self.status_message = Some((err.to_string(), !is_cancel));
                 }
                 WorkerEvent::Saved { path, bytes } => {
+                    self.last_saved_path = Some(path.clone());
                     self.status_message = Some((
                         format!(
                             "Сохранено: {} ({}). Файл готов для импорта в NexoraStudio.",
@@ -741,18 +780,19 @@ impl NexoraVoiceApp {
                     .suffix("%")
                     .fixed_decimals(0),
             );
+            let mut need_reprocess = false;
             if vol_resp.changed() {
                 self.volume = (vol_pct / 100.0).clamp(0.0, 2.0);
                 self.config_dirty = true;
+                need_reprocess = true;
             }
-            if vol_pct > 105.0 {
-                ui.label(
-                    RichText::new(
-                        "Усиление выше 100% может вызвать ограничение пиков (клиппинг).",
-                    )
-                    .size(11.0)
-                    .color(WARNING),
-                );
+            if vol_pct > 105.0 && (!self.normalize_peak || vol_pct > 112.0) {
+                let warn_msg = if self.normalize_peak {
+                    "При нормализации до −1 dBFS громкость выше 112% снова вызовет клиппинг."
+                } else {
+                    "Усиление выше 100% может вызвать ограничение пиков (клиппинг)."
+                };
+                ui.label(RichText::new(warn_msg).size(11.0).color(WARNING));
             }
 
             if supports_pitch {
@@ -768,22 +808,55 @@ impl NexoraVoiceApp {
                 }
             }
 
+            if ui
+                .checkbox(&mut self.normalize_peak, "Нормализовать до −1 dBFS")
+                .on_hover_text(
+                    "Выравнивает пиковый уровень записи для монтажа в NexoraStudio без клиппинга",
+                )
+                .changed()
+            {
+                self.config_dirty = true;
+                need_reprocess = true;
+            }
+
+            let prev_sr = self.target_sample_rate;
+            egui::ComboBox::from_label("Частота WAV")
+                .selected_text(self.target_sample_rate.label_ru())
+                .show_ui(ui, |ui| {
+                    for opt in TargetSampleRate::all() {
+                        ui.selectable_value(&mut self.target_sample_rate, opt, opt.label_ru());
+                    }
+                });
+            if self.target_sample_rate != prev_sr {
+                self.config_dirty = true;
+                need_reprocess = true;
+            }
+
             ui.add_space(2.0);
             if ui.small_button("Сбросить параметры").clicked() {
                 self.speed = 1.0;
                 self.volume = 1.0;
                 self.pitch = 50;
+                self.normalize_peak = false;
+                self.target_sample_rate = TargetSampleRate::Native;
                 self.config_dirty = true;
+                need_reprocess = true;
+            }
+
+            if need_reprocess {
+                self.reprocess_last_audio();
             }
         });
     }
 
     fn draw_voices_card(&mut self, ui: &mut egui::Ui) {
         let filters = self.available_language_filters();
-        let filtered_ids: Vec<(String, String, String, String)> = self
+        let favs_only = self.favorites_only;
+        let filtered_ids: Vec<(String, String, String, String, bool)> = self
             .voices
             .iter()
             .filter(|v| self.lang_filter.matches(&v.lang_short))
+            .filter(|v| !favs_only || self.is_favorite(&v.id))
             .filter(|v| {
                 let q = self.voice_search.trim().to_ascii_lowercase();
                 if q.is_empty() {
@@ -810,7 +883,14 @@ impl NexoraVoiceApp {
                         format!(" • {sr}")
                     }
                 );
-                (v.id.clone(), v.display_name.clone(), meta, v.lang_short.clone())
+                let is_fav = self.is_favorite(&v.id);
+                (
+                    v.id.clone(),
+                    v.display_name.clone(),
+                    meta,
+                    v.lang_short.clone(),
+                    is_fav,
+                )
             })
             .collect();
 
@@ -827,23 +907,30 @@ impl NexoraVoiceApp {
                 }
             });
 
-            ui.add(
-                egui::TextEdit::singleline(&mut self.voice_search)
-                    .hint_text("Поиск по имени, языку или движку...")
-                    .desired_width(f32::INFINITY),
-            );
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.voice_search)
+                        .hint_text("Поиск по имени, языку или движку...")
+                        .desired_width((ui.available_width() - 108.0).max(80.0)),
+                );
+                ui.checkbox(&mut self.favorites_only, "Избранные");
+            });
 
             ui.add_space(4.0);
             if filtered_ids.is_empty() {
-                let msg = match &self.lang_filter {
-                    LanguageFilter::Kazakh => {
-                        "Установленных голосов для казахского языка (kk) сейчас нет. Для быстрого офлайн-синтеза установите espeak-ng (там kk помечен как testing), либо добавьте локальную модель Piper kk_KZ (.onnx + .onnx.json)."
-                    }
-                    LanguageFilter::Russian => {
-                        "Установленных голосов для русского языка (ru) сейчас нет. Установите espeak-ng (sudo pacman -S espeak-ng) или добавьте локальную модель Piper ru_RU."
-                    }
-                    _ => {
-                        "По текущему фильтру установленных голосов не найдено. Показываются только реально присутствующие в системе голоса."
+                let msg = if self.favorites_only {
+                    "В избранных пока нет голосов по текущему фильтру. Нажмите звёздочку рядом с нужным голосом."
+                } else {
+                    match &self.lang_filter {
+                        LanguageFilter::Kazakh => {
+                            "Установленных голосов для казахского языка (kk) сейчас нет. Для быстрого офлайн-синтеза установите espeak-ng (там kk помечен как testing), либо добавьте локальную модель Piper kk_KZ (.onnx + .onnx.json)."
+                        }
+                        LanguageFilter::Russian => {
+                            "Установленных голосов для русского языка (ru) сейчас нет. Установите espeak-ng (sudo pacman -S espeak-ng) или добавьте локальную модель Piper ru_RU."
+                        }
+                        _ => {
+                            "По текущему фильтру установленных голосов не найдено. Показываются только реально присутствующие в системе голоса."
+                        }
                     }
                 };
                 egui::Frame::new()
@@ -858,12 +945,13 @@ impl NexoraVoiceApp {
             }
 
             let mut clicked_id = None;
+            let mut toggle_fav_id = None;
             ScrollArea::vertical()
                 .id_salt("voices_list")
                 .max_height(210.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    for (id, name, meta, lang_short) in &filtered_ids {
+                    for (id, name, meta, lang_short, is_fav) in &filtered_ids {
                         let is_sel = self.selected_voice_id.as_deref() == Some(id.as_str());
                         let fill = if is_sel { ACCENT_BG } else { BG_SURFACE };
                         let stroke = if is_sel { ACCENT } else { BORDER_SUBTLE };
@@ -881,24 +969,38 @@ impl NexoraVoiceApp {
                                             .color(if is_sel { Color32::WHITE } else { TEXT_PRIMARY }),
                                     );
                                     if lang_short == "kk" {
-                                        ui.label(
-                                            RichText::new("KZ")
-                                                .size(10.5)
-                                                .color(ACCENT),
-                                        );
+                                        ui.label(RichText::new("KZ").size(10.5).color(ACCENT));
                                     } else if lang_short == "ru" {
                                         ui.label(
-                                            RichText::new("RU")
-                                                .size(10.5)
-                                                .color(ACCENT_EMERALD),
+                                            RichText::new("RU").size(10.5).color(ACCENT_EMERALD),
                                         );
                                     }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let star = if *is_fav { "★" } else { "☆" };
+                                        let star_col = if *is_fav { WARNING } else { TEXT_MUTED };
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(star).size(13.0).color(star_col),
+                                                )
+                                                .small(),
+                                            )
+                                            .on_hover_text(if *is_fav {
+                                                "Убрать из избранных"
+                                            } else {
+                                                "Добавить в избранные"
+                                            })
+                                            .clicked()
+                                        {
+                                            toggle_fav_id = Some(id.clone());
+                                        }
+                                    });
                                 });
                                 ui.label(RichText::new(meta).size(11.0).color(TEXT_MUTED));
                             })
                             .response
                             .interact(Sense::click());
-                        if resp.clicked() {
+                        if resp.clicked() && toggle_fav_id.is_none() {
                             clicked_id = Some(id.clone());
                         }
                         if resp.hovered() && !is_sel {
@@ -913,6 +1015,9 @@ impl NexoraVoiceApp {
                     }
                 });
 
+            if let Some(id) = toggle_fav_id {
+                self.toggle_favorite(&id);
+            }
             if let Some(id) = clicked_id {
                 self.selected_voice_id = Some(id);
                 self.config_dirty = true;
@@ -1147,6 +1252,8 @@ impl NexoraVoiceApp {
                 self.draw_waveform_card(ui);
 
                 // Баннер статуса / ошибки
+                let mut copy_saved_path: Option<String> = None;
+                let mut open_saved_folder: Option<PathBuf> = None;
                 if let Some((msg, is_err)) = &self.status_message {
                     ui.add_space(8.0);
                     let (fill, stroke, text_col) = if *is_err {
@@ -1161,8 +1268,31 @@ impl NexoraVoiceApp {
                         .inner_margin(Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(RichText::new(msg).size(12.5).color(text_col));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(msg).size(12.5).color(text_col));
+                                if !*is_err && (msg.starts_with("Сохранено:") || msg.starts_with("Путь к WAV")) {
+                                    if let Some(saved) = &self.last_saved_path {
+                                        if ui.small_button("Копировать путь").clicked() {
+                                            copy_saved_path = Some(saved.display().to_string());
+                                        }
+                                        if let Some(parent) = saved.parent() {
+                                            if parent.is_dir()
+                                                && ui.small_button("Открыть папку").clicked()
+                                            {
+                                                open_saved_folder = Some(parent.to_path_buf());
+                                            }
+                                        }
+                                    }
+                                }
+                            });
                         });
+                }
+                if let Some(p) = copy_saved_path {
+                    ui.ctx().copy_text(p);
+                    self.status_message = Some(("Путь к WAV скопирован в буфер обмена.".to_string(), false));
+                }
+                if let Some(folder) = open_saved_folder {
+                    let _ = Command::new("xdg-open").arg(folder).spawn();
                 }
             });
     }
@@ -1182,11 +1312,11 @@ impl NexoraVoiceApp {
                             .color(TEXT_PRIMARY),
                     );
                     if let Some(audio) = &self.last_audio {
-                        let is_stale = self.current_synth_key().as_ref() != self.last_synth_key.as_ref();
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let is_stale = self.current_synth_key().as_ref() != self.last_synth_key.as_ref();
                             if is_stale {
                                 ui.label(
-                                    RichText::new("Параметры изменились — при запуске обновится")
+                                    RichText::new("Текст/голос/скорость изменились — при запуске обновится")
                                         .size(11.0)
                                         .color(WARNING),
                                 );

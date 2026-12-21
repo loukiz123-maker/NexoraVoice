@@ -440,6 +440,17 @@ pub fn synthesize_raw_wav(req: &SynthesisRequest, cancel: &AtomicBool) -> VoiceR
             hint: EngineKind::Piper.install_hint_cachyos(),
         });
     };
+    synthesize_raw_wav_with_command(&piper_cmd, req, cancel)
+}
+
+pub fn synthesize_raw_wav_with_command(
+    piper_cmd: &PiperCommand,
+    req: &SynthesisRequest,
+    cancel: &AtomicBool,
+) -> VoiceResult<Vec<u8>> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(VoiceError::Cancelled);
+    }
 
     let model_path = req
         .voice
