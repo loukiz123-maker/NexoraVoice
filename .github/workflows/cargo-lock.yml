@@ -6,7 +6,6 @@ name: Generate Cargo.lock
 on:
   push:
     branches: ["arena/**"]
-    paths: ["Cargo.toml", "crates/**"]
   workflow_dispatch:
 
 permissions:
