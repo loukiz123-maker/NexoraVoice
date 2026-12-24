@@ -4,10 +4,9 @@ mod worker;
 
 use eframe::egui;
 use nexoravoice_core::{
-    choose_player, detect_all_players, detect_curl, detect_ffmpeg, discover_engines, discover_voices,
-    PlayerKind,
-    export_audio_atomic, format_bytes_ru, format_duration_ru, load_config, synthesize,
-    OutputFormat, SynthesisRequest, TargetSampleRate, VoiceError,
+    choose_player, detect_all_players, detect_curl, detect_ffmpeg, discover_engines,
+    discover_voices, export_audio_atomic, format_bytes_ru, format_duration_ru, load_config,
+    synthesize, OutputFormat, PlayerKind, SynthesisRequest, TargetSampleRate, VoiceError,
 };
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -63,7 +62,10 @@ fn run_check_engines() -> i32 {
     let engines = discover_engines(&cfg.custom_piper_dirs);
     let voices = discover_voices(&cfg.custom_piper_dirs);
     let players = detect_all_players();
-    let preferred = cfg.preferred_player.as_deref().and_then(PlayerKind::from_id);
+    let preferred = cfg
+        .preferred_player
+        .as_deref()
+        .and_then(PlayerKind::from_id);
     let chosen = choose_player(preferred, &players);
 
     println!("NexoraVoice {APP_VERSION} — локальная диагностика (без сети)");

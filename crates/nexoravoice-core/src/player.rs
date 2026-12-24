@@ -76,7 +76,10 @@ pub fn detect_player() -> Option<PlayerInfo> {
 
 /// Chooses the preferred player when it is actually installed, otherwise the first
 /// available one. Returns `None` only when no player is installed.
-pub fn choose_player(preferred: Option<PlayerKind>, available: &[PlayerInfo]) -> Option<PlayerInfo> {
+pub fn choose_player(
+    preferred: Option<PlayerKind>,
+    available: &[PlayerInfo],
+) -> Option<PlayerInfo> {
     preferred
         .and_then(|kind| available.iter().find(|p| p.kind == kind).cloned())
         .or_else(|| available.first().cloned())

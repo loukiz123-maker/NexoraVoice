@@ -11,8 +11,7 @@ use nexoravoice_core::{
     default_download_dir, detect_curl, estimate_duration_secs, format_bytes_ru, format_duration_ru,
     load_config, reprocess_audio, sanitize_audio_filename, save_config, start_playback_with,
     AppConfig, EngineInfo, EngineKind, LanguageFilter, OutputFormat, PlaybackHandle, PlayerInfo,
-    PlayerKind,
-    RemotePiperVoice, SynthesisRequest, SynthesizedAudio, TargetSampleRate, VoiceInfo,
+    PlayerKind, RemotePiperVoice, SynthesisRequest, SynthesizedAudio, TargetSampleRate, VoiceInfo,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -99,7 +98,10 @@ impl NexoraVoiceApp {
     pub fn new(cc: &eframe::CreationContext<'_>, startup_file: Option<PathBuf>) -> Self {
         theme::apply_theme(&cc.egui_ctx);
         let config = load_config();
-        let preferred_player = config.preferred_player.as_deref().and_then(PlayerKind::from_id);
+        let preferred_player = config
+            .preferred_player
+            .as_deref()
+            .and_then(PlayerKind::from_id);
         let logo_texture = image::load_from_memory_with_format(LOGO_PNG, image::ImageFormat::Png)
             .ok()
             .map(|im| {
@@ -996,7 +998,11 @@ impl NexoraVoiceApp {
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.preferred_player, None, "Авто (рекомендуется)");
                     for p in &player_choices {
-                        ui.selectable_value(&mut self.preferred_player, Some(p.kind), p.kind.name());
+                        ui.selectable_value(
+                            &mut self.preferred_player,
+                            Some(p.kind),
+                            p.kind.name(),
+                        );
                     }
                 });
             if self.preferred_player != prev_player {

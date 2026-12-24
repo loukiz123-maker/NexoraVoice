@@ -1122,7 +1122,11 @@ fn player_protocol_plays_then_stop_removes_temp_file() {
 
     let played = logged_temp_wav(&log);
     assert!(played.exists(), "temp WAV exists while playing");
-    assert_eq!(fs::read(&played).unwrap(), wav, "player received the WAV bytes");
+    assert_eq!(
+        fs::read(&played).unwrap(),
+        wav,
+        "player received the WAV bytes"
+    );
 
     handle.stop();
     assert!(handle.is_finished());
@@ -1169,7 +1173,10 @@ fn player_early_failure_is_reported_with_stderr_and_temp_removed() {
     assert!(message.contains("PipeWire"), "message: {message}");
     assert!(message.contains("pipewire-audio"), "message: {message}");
     assert!(message.contains("Connection refused"), "message: {message}");
-    assert!(!logged_temp_wav(&log).exists(), "temp WAV removed after failure");
+    assert!(
+        !logged_temp_wav(&log).exists(),
+        "temp WAV removed after failure"
+    );
 }
 
 #[cfg(unix)]
@@ -1238,21 +1245,32 @@ fn preferred_player_is_used_only_when_installed() {
     };
     let available = vec![pw.clone(), aplay.clone()];
     assert_eq!(
-        choose_player(Some(PlayerKind::Aplay), &available).unwrap().kind,
+        choose_player(Some(PlayerKind::Aplay), &available)
+            .unwrap()
+            .kind,
         PlayerKind::Aplay
     );
     // Not installed: automatic selection (first available) instead of a silent failure.
     assert_eq!(
-        choose_player(Some(PlayerKind::Ffplay), &available).unwrap().kind,
+        choose_player(Some(PlayerKind::Ffplay), &available)
+            .unwrap()
+            .kind,
         PlayerKind::PwPlay
     );
-    assert_eq!(choose_player(None, &available).unwrap().kind, PlayerKind::PwPlay);
+    assert_eq!(
+        choose_player(None, &available).unwrap().kind,
+        PlayerKind::PwPlay
+    );
     assert!(choose_player(Some(PlayerKind::Aplay), &[]).is_none());
 }
 
 #[test]
 fn audio_output_hints_point_to_the_next_step() {
-    assert!(audio_output_hint("pw_context_connect() failed: Connection refused").contains("PipeWire"));
-    assert!(audio_output_hint("alsa: snd_pcm_open failed: No such device").contains("аудиоустройство"));
+    assert!(
+        audio_output_hint("pw_context_connect() failed: Connection refused").contains("PipeWire")
+    );
+    assert!(
+        audio_output_hint("alsa: snd_pcm_open failed: No such device").contains("аудиоустройство")
+    );
     assert!(audio_output_hint("unknown problem").contains("другой аудиоплеер"));
 }

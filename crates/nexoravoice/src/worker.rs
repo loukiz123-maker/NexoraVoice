@@ -1,8 +1,9 @@
 use eframe::egui;
 use nexoravoice_core::{
-    detect_all_players, detect_ffmpeg, discover_engines, discover_voices, download_piper_voice_https,
-    export_audio_atomic, fetch_catalog_https, synthesize, EngineInfo, OutputFormat, PlayerInfo,
-    RemotePiperVoice, SynthesisRequest, SynthesizedAudio, VoiceError, VoiceInfo,
+    detect_all_players, detect_ffmpeg, discover_engines, discover_voices,
+    download_piper_voice_https, export_audio_atomic, fetch_catalog_https, synthesize, EngineInfo,
+    OutputFormat, PlayerInfo, RemotePiperVoice, SynthesisRequest, SynthesizedAudio, VoiceError,
+    VoiceInfo,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
