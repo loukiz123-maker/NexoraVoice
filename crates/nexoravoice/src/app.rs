@@ -9,8 +9,9 @@ use eframe::egui::{
 };
 use nexoravoice_core::{
     default_download_dir, detect_curl, estimate_duration_secs, format_bytes_ru, format_duration_ru,
-    load_config, reprocess_audio, sanitize_audio_filename, save_config, start_playback, AppConfig,
-    EngineInfo, EngineKind, LanguageFilter, OutputFormat, PlaybackHandle, PlayerInfo,
+    load_config, reprocess_audio, sanitize_audio_filename, save_config, start_playback_with,
+    AppConfig, EngineInfo, EngineKind, LanguageFilter, OutputFormat, PlaybackHandle, PlayerInfo,
+    PlayerKind,
     RemotePiperVoice, SynthesisRequest, SynthesizedAudio, TargetSampleRate, VoiceInfo,
 };
 use std::collections::BTreeSet;
@@ -32,6 +33,8 @@ pub struct NexoraVoiceApp {
     engines: Vec<EngineInfo>,
     voices: Vec<VoiceInfo>,
     player: Option<PlayerInfo>,
+    available_players: Vec<PlayerInfo>,
+    preferred_player: Option<PlayerKind>,
     ffmpeg_installed: bool,
     discovery_done: bool,
 
@@ -96,6 +99,7 @@ impl NexoraVoiceApp {
     pub fn new(cc: &eframe::CreationContext<'_>, startup_file: Option<PathBuf>) -> Self {
         theme::apply_theme(&cc.egui_ctx);
         let config = load_config();
+        let preferred_player = config.preferred_player.as_deref().and_then(PlayerKind::from_id);
         let logo_texture = image::load_from_memory_with_format(LOGO_PNG, image::ImageFormat::Png)
             .ok()
             .map(|im| {
@@ -123,6 +127,8 @@ impl NexoraVoiceApp {
             engines: Vec::new(),
             voices: Vec::new(),
             player: None,
+            available_players: Vec::new(),
+            preferred_player,
             ffmpeg_installed: false,
             discovery_done: false,
             text: String::new(),
@@ -162,17 +168,19 @@ impl NexoraVoiceApp {
     }
 
     fn is_playing(&mut self) -> bool {
-        if let Some(handle) = &self.playback {
-            if handle.is_finished() {
-                self.playback = None;
-                self.active_player_name = None;
-                false
-            } else {
-                true
-            }
-        } else {
-            false
+        let finished = match &self.playback {
+            Some(handle) => handle.is_finished(),
+            None => return false,
+        };
+        if !finished {
+            return true;
         }
+        let failure = self.playback.take().and_then(|h| h.failure());
+        self.active_player_name = None;
+        if let Some(err) = failure {
+            self.set_error(err.to_string());
+        }
+        false
     }
 
     fn stop_all(&mut self) {
@@ -293,7 +301,7 @@ impl NexoraVoiceApp {
     }
 
     fn play_wav_bytes(&mut self, wav_bytes: &[u8]) {
-        match start_playback(wav_bytes) {
+        match start_playback_with(wav_bytes, self.preferred_player) {
             Ok((handle, kind)) => {
                 self.playback = Some(handle);
                 self.active_player_name = Some(kind.name().to_string());
@@ -422,6 +430,7 @@ impl NexoraVoiceApp {
         self.config.normalize_peak = self.normalize_peak;
         self.config.target_sample_rate = self.target_sample_rate;
         self.config.output_format = self.output_format;
+        self.config.preferred_player = self.preferred_player.map(|k| k.id().to_string());
         self.config.last_voice_id = self.selected_voice_id.clone();
         self.config.last_engine = self.current_voice().map(|v| v.engine);
         let _ = save_config(&self.config);
@@ -436,11 +445,13 @@ impl NexoraVoiceApp {
                     engines,
                     voices,
                     player,
+                    players,
                     ffmpeg_installed,
                 } => {
                     self.engines = engines;
                     self.voices = voices;
                     self.player = player;
+                    self.available_players = players;
                     self.ffmpeg_installed = ffmpeg_installed;
                     self.discovery_done = true;
 
@@ -972,6 +983,40 @@ impl NexoraVoiceApp {
                     .size(11.0)
                     .color(WARNING),
                 );
+            }
+
+            let prev_player = self.preferred_player;
+            let player_choices = self.available_players.clone();
+            let player_selected_text = match self.preferred_player {
+                None => "Авто (рекомендуется)".to_string(),
+                Some(kind) => kind.name().to_string(),
+            };
+            egui::ComboBox::from_label("Аудиоплеер / выход")
+                .selected_text(player_selected_text)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.preferred_player, None, "Авто (рекомендуется)");
+                    for p in &player_choices {
+                        ui.selectable_value(&mut self.preferred_player, Some(p.kind), p.kind.name());
+                    }
+                });
+            if self.preferred_player != prev_player {
+                self.config_dirty = true;
+                self.persist_config_if_dirty();
+            }
+            if self.discovery_done && player_choices.is_empty() {
+                ui.label(
+                    RichText::new("Аудиоплееры не найдены: прослушивание недоступно, сохранение в файл работает.")
+                        .size(11.0)
+                        .color(WARNING),
+                );
+            } else if let Some(kind) = self.preferred_player {
+                if self.discovery_done && !player_choices.iter().any(|p| p.kind == kind) {
+                    ui.label(
+                        RichText::new("Выбранный плеер не найден в системе — используется авто.")
+                            .size(11.0)
+                            .color(WARNING),
+                    );
+                }
             }
 
             ui.add_space(2.0);

@@ -1,6 +1,6 @@
 use eframe::egui;
 use nexoravoice_core::{
-    detect_ffmpeg, detect_player, discover_engines, discover_voices, download_piper_voice_https,
+    detect_all_players, detect_ffmpeg, discover_engines, discover_voices, download_piper_voice_https,
     export_audio_atomic, fetch_catalog_https, synthesize, EngineInfo, OutputFormat, PlayerInfo,
     RemotePiperVoice, SynthesisRequest, SynthesizedAudio, VoiceError, VoiceInfo,
 };
@@ -21,6 +21,7 @@ pub enum WorkerEvent {
         engines: Vec<EngineInfo>,
         voices: Vec<VoiceInfo>,
         player: Option<PlayerInfo>,
+        players: Vec<PlayerInfo>,
         ffmpeg_installed: bool,
     },
     SynthesisDone {
@@ -181,12 +182,14 @@ impl WorkerPool {
         thread::spawn(move || {
             let engines = discover_engines(&custom_piper_dirs);
             let voices = discover_voices(&custom_piper_dirs);
-            let player = detect_player();
+            let players = detect_all_players();
+            let player = players.first().cloned();
             let ffmpeg_installed = detect_ffmpeg().is_some();
             let _ = tx.send(WorkerEvent::DiscoveryDone {
                 engines,
                 voices,
                 player,
+                players,
                 ffmpeg_installed,
             });
             ctx.request_repaint();

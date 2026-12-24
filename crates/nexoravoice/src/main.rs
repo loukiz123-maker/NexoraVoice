@@ -4,7 +4,8 @@ mod worker;
 
 use eframe::egui;
 use nexoravoice_core::{
-    detect_curl, detect_ffmpeg, detect_player, discover_engines, discover_voices,
+    choose_player, detect_all_players, detect_curl, detect_ffmpeg, discover_engines, discover_voices,
+    PlayerKind,
     export_audio_atomic, format_bytes_ru, format_duration_ru, load_config, synthesize,
     OutputFormat, SynthesisRequest, TargetSampleRate, VoiceError,
 };
@@ -61,7 +62,9 @@ fn run_check_engines() -> i32 {
     let cfg = load_config();
     let engines = discover_engines(&cfg.custom_piper_dirs);
     let voices = discover_voices(&cfg.custom_piper_dirs);
-    let player = detect_player();
+    let players = detect_all_players();
+    let preferred = cfg.preferred_player.as_deref().and_then(PlayerKind::from_id);
+    let chosen = choose_player(preferred, &players);
 
     println!("NexoraVoice {APP_VERSION} — локальная диагностика (без сети)");
     for e in &engines {
@@ -84,9 +87,26 @@ fn run_check_engines() -> i32 {
         "Всего найдено голосов: {} (русский ru: {ru_count}, казахский kk: {kk_count})",
         voices.len()
     );
-    match player {
-        Some(p) => println!("Аудиоплеер: {} ({})", p.kind.name(), p.path.display()),
-        None => println!("Аудиоплеер: не найден (сохранение файлов доступно)"),
+    if players.is_empty() {
+        println!("Аудиоплееры: не найдены (сохранение файлов доступно)");
+    } else {
+        println!("Аудиоплееры, найденные в системе:");
+        for p in &players {
+            let mark = if chosen.as_ref().map(|c| c.kind) == Some(p.kind) {
+                " — выбран"
+            } else {
+                ""
+            };
+            println!("- {} ({}){mark}", p.kind.name(), p.path.display());
+        }
+        if let Some(kind) = preferred {
+            if !players.iter().any(|p| p.kind == kind) {
+                println!(
+                    "Выбранный в настройках плеер {} не найден — используется автоматический выбор.",
+                    kind.id()
+                );
+            }
+        }
     }
     match detect_ffmpeg() {
         Some(p) => println!("ffmpeg (FLAC/OGG/MP3): найден ({})", p.display()),
