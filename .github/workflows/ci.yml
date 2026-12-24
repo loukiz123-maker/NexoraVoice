@@ -36,10 +36,22 @@ jobs:
         uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
-          components: clippy
+          components: clippy, rustfmt
 
       - name: Cache Cargo registry & target
         uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting (cargo fmt --check)
+        run: |
+          set +e
+          out="$(cargo fmt --all -- --check 2>&1)"
+          code=$?
+          set -e
+          if [ "$code" -ne 0 ]; then
+            echo "$out" | tail -n 40 | sed 's/^/::error::/'
+            exit "$code"
+          fi
+          echo "FORMAT_OK"
 
       - name: Run unit & integration tests (incl. espeak-ng, ffmpeg, WSOLA pitch, RHVoice mock, curl downloader)
         run: cargo test --workspace -- --nocapture
