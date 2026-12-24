@@ -48,3 +48,36 @@ jobs:
           git add Cargo.lock
           git commit -m "chore: commit generated Cargo.lock"
           git push origin "HEAD:${{ github.ref_name }}"
+
+  apply-rustfmt:
+    # Applies the standard rustfmt output when `cargo fmt --check` would fail,
+    # so the next CI run can pass. The commit is made only when rustfmt changes files.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout selected branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 1
+
+      - name: Install Rust toolchain with rustfmt
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+          components: rustfmt
+
+      - name: Apply cargo fmt
+        run: cargo fmt --all
+
+      - name: Commit formatting if it changed
+        run: |
+          set -euo pipefail
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Already formatted"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "style: apply cargo fmt"
+          git push origin "HEAD:${{ github.ref_name }}"
