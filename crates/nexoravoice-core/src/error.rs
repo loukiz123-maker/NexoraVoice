@@ -22,6 +22,12 @@ pub enum VoiceError {
     },
     Config(String),
     NoAudioPlayer,
+    /// The audio player started but failed to output sound (no audio server, busy device, ...).
+    AudioOutputFailed {
+        player: String,
+        exit_code: Option<i32>,
+        stderr: String,
+    },
 }
 
 impl fmt::Display for VoiceError {
@@ -52,6 +58,24 @@ impl fmt::Display for VoiceError {
             }
             Self::Io { context, message } => write!(f, "{context}: {message}"),
             Self::Config(msg) => write!(f, "Ошибка настроек: {msg}"),
+            Self::AudioOutputFailed {
+                player,
+                exit_code,
+                stderr,
+            } => {
+                let code = exit_code
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "нет".to_string());
+                write!(
+                    f,
+                    "Не удалось воспроизвести звук через {player} (код выхода: {code}). {}",
+                    crate::player::audio_output_hint(stderr)
+                )?;
+                if let Some(last) = stderr.lines().rev().find(|l| !l.trim().is_empty()) {
+                    write!(f, "\nПоследняя строка ошибки: {}", last.trim())?;
+                }
+                Ok(())
+            }
             Self::NoAudioPlayer => write!(
                 f,
                 "Локальный аудиоплеер не найден (проверялись pw-play, paplay, aplay, ffplay). Вы всё равно можете сохранить аудио в WAV."

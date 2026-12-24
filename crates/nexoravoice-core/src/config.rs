@@ -21,6 +21,8 @@ pub struct AppConfig {
     pub favorite_voices: Vec<String>,
     pub last_export_dir: Option<PathBuf>,
     pub custom_piper_dirs: Vec<PathBuf>,
+    /// Preferred audio player id (`pw-play`, `paplay`, `aplay`, `ffplay`); `None` = automatic.
+    pub preferred_player: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -37,6 +39,7 @@ impl Default for AppConfig {
             favorite_voices: Vec::new(),
             last_export_dir: None,
             custom_piper_dirs: Vec::new(),
+            preferred_player: None,
         }
     }
 }
