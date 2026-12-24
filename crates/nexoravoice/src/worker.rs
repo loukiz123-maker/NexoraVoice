@@ -52,6 +52,19 @@ pub enum WorkerEvent {
     ModelDownloadFailed(VoiceError),
 }
 
+/// Sends a worker result to the UI only while its job is still wanted.
+///
+/// A job whose cancel flag is set was either cancelled by the user or superseded
+/// by a newer job. Its result must not reach the UI, otherwise a late "Cancelled"
+/// event would reset the busy state and cancel handle of the newer job.
+/// Returns `true` when the message was sent.
+fn deliver_unless_cancelled<T>(cancel: &AtomicBool, tx: &Sender<T>, msg: T) -> bool {
+    if cancel.load(Ordering::Relaxed) {
+        return false;
+    }
+    tx.send(msg).is_ok()
+}
+
 pub struct WorkerPool {
     tx: Sender<WorkerEvent>,
     rx: Receiver<WorkerEvent>,
@@ -258,10 +271,14 @@ impl WorkerPool {
         thread::spawn(move || {
             match fetch_catalog_https(&cancel) {
                 Ok(list) => {
-                    let _ = tx.send(WorkerEvent::CatalogLoaded(list));
+                    deliver_unless_cancelled(
+                        &cancel,
+                        &tx,
+                        WorkerEvent::CatalogLoaded(list),
+                    );
                 }
                 Err(err) => {
-                    let _ = tx.send(WorkerEvent::CatalogFailed(err));
+                    deliver_unless_cancelled(&cancel, &tx, WorkerEvent::CatalogFailed(err));
                 }
             }
             ctx.request_repaint();
@@ -282,13 +299,44 @@ impl WorkerPool {
         thread::spawn(move || {
             match download_piper_voice_https(&voice, &dest_dir, &cancel) {
                 Ok(path) => {
-                    let _ = tx.send(WorkerEvent::ModelDownloaded { key, path });
+                    deliver_unless_cancelled(
+                        &cancel,
+                        &tx,
+                        WorkerEvent::ModelDownloaded { key, path },
+                    );
                 }
                 Err(err) => {
-                    let _ = tx.send(WorkerEvent::ModelDownloadFailed(err));
+                    deliver_unless_cancelled(
+                        &cancel,
+                        &tx,
+                        WorkerEvent::ModelDownloadFailed(err),
+                    );
                 }
             }
             ctx.request_repaint();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::deliver_unless_cancelled;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+
+    #[test]
+    fn cancelled_job_result_is_not_delivered() {
+        let (tx, rx) = mpsc::channel::<&'static str>();
+        let cancel = AtomicBool::new(true);
+        assert!(!deliver_unless_cancelled(&cancel, &tx, "late cancel event"));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn active_job_result_is_delivered() {
+        let (tx, rx) = mpsc::channel::<&'static str>();
+        let cancel = AtomicBool::new(false);
+        assert!(deliver_unless_cancelled(&cancel, &tx, "done"));
+        assert_eq!(rx.try_recv().unwrap(), "done");
     }
 }
