@@ -348,7 +348,7 @@ fn piper_cli_protocol_via_mock_executable() {
          cat > '{stdin}'\n\
          out=\"\"\n\
          while [[ $# -gt 0 ]]; do\n\
-           if [[ \"$1\" == \"--output_file\" ]]; then out=\"$2\"; shift 2; else shift; fi\n\
+           if [[ \"$1\" == \"--output_file\" || \"$1\" == \"--output-file\" ]]; then out=\"$2\"; shift 2; else shift; fi\n\
          done\n\
          cp '{sample}' \"$out\"\n",
         args = args_log.display(),
