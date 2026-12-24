@@ -1325,7 +1325,10 @@ fn error_variants_map_to_user_facing_categories() {
         .category(),
         ErrorCategory::AudioOutput
     );
-    assert_eq!(VoiceError::NoAudioPlayer.category(), ErrorCategory::AudioOutput);
+    assert_eq!(
+        VoiceError::NoAudioPlayer.category(),
+        ErrorCategory::AudioOutput
+    );
     assert_eq!(
         VoiceError::Config("Разрешён только защищённый протокол HTTPS.".to_string()).category(),
         ErrorCategory::ModelDownload
@@ -1377,7 +1380,11 @@ fn every_category_has_a_title_and_a_next_step_and_only_real_problems_are_journal
 #[test]
 fn journal_appends_one_line_per_error_and_rotates_when_large() {
     let tmp = TempDir::new("nexoravoice-journal");
-    let path = tmp.0.join("state").join("nexoravoice").join("nexoravoice.log");
+    let path = tmp
+        .0
+        .join("state")
+        .join("nexoravoice")
+        .join("nexoravoice.log");
 
     append_error_to(
         &path,
