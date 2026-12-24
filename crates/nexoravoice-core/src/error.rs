@@ -177,7 +177,8 @@ impl VoiceError {
             Self::FileAlreadyExists(_) => ErrorCategory::FileExists,
             Self::Io { .. } => ErrorCategory::FileWrite,
             Self::Config(msg) => {
-                if msg.contains("модел") || msg.contains("HTTPS") || msg.contains("каталог") {
+                if msg.contains("модел") || msg.contains("HTTPS") || msg.contains("каталог")
+                {
                     ErrorCategory::ModelDownload
                 } else {
                     ErrorCategory::Settings
