@@ -271,11 +271,7 @@ impl WorkerPool {
         thread::spawn(move || {
             match fetch_catalog_https(&cancel) {
                 Ok(list) => {
-                    deliver_unless_cancelled(
-                        &cancel,
-                        &tx,
-                        WorkerEvent::CatalogLoaded(list),
-                    );
+                    deliver_unless_cancelled(&cancel, &tx, WorkerEvent::CatalogLoaded(list));
                 }
                 Err(err) => {
                     deliver_unless_cancelled(&cancel, &tx, WorkerEvent::CatalogFailed(err));
@@ -306,11 +302,7 @@ impl WorkerPool {
                     );
                 }
                 Err(err) => {
-                    deliver_unless_cancelled(
-                        &cancel,
-                        &tx,
-                        WorkerEvent::ModelDownloadFailed(err),
-                    );
+                    deliver_unless_cancelled(&cancel, &tx, WorkerEvent::ModelDownloadFailed(err));
                 }
             }
             ctx.request_repaint();
