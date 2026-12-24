@@ -1076,3 +1076,183 @@ fn real_espeak_text_with_shell_and_option_like_content_is_spoken_not_executed() 
     assert!(audio.stats.duration_secs > 0.5);
     assert!(!marker.exists(), "shell substitution must never run");
 }
+
+// ---------- Audio output (player) protocol ----------
+
+use nexoravoice_core::player::{
+    audio_output_hint, choose_player, start_playback_with_player, PlayerInfo, PlayerKind,
+};
+
+/// Writes an executable named `name` with a bash body (test stand-in for a sound player).
+#[cfg(unix)]
+fn write_player_script(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/usr/bin/env bash\n{body}\n")).unwrap();
+    let mut perms = fs::metadata(&path).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&path, perms).unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn logged_temp_wav(log: &std::path::Path) -> PathBuf {
+    PathBuf::from(fs::read_to_string(log).unwrap().trim())
+}
+
+#[cfg(unix)]
+#[test]
+fn player_protocol_plays_then_stop_removes_temp_file() {
+    let tmp = TempDir::new("nexoravoice-player-ok");
+    let log = tmp.0.join("argv.txt");
+    let script = write_player_script(
+        &tmp.0,
+        "pw-play",
+        &format!("printf '%s\\n' \"$@\" > '{}'\nsleep 3", log.display()),
+    );
+    let info = PlayerInfo {
+        kind: PlayerKind::PwPlay,
+        path: script,
+    };
+    let wav = generate_sine_wav(22050, 440.0, 0.3, 0.4);
+    let (handle, kind) =
+        start_playback_with_player(&wav, &info).expect("playback starts with mock player");
+    assert_eq!(kind, PlayerKind::PwPlay);
+    assert!(!handle.is_finished(), "mock player is still running");
+
+    let played = logged_temp_wav(&log);
+    assert!(played.exists(), "temp WAV exists while playing");
+    assert_eq!(fs::read(&played).unwrap(), wav, "player received the WAV bytes");
+
+    handle.stop();
+    assert!(handle.is_finished());
+    assert!(!played.exists(), "temp WAV removed on stop");
+    assert!(handle.failure().is_none(), "user stop is not a failure");
+}
+
+#[cfg(unix)]
+#[test]
+fn player_early_failure_is_reported_with_stderr_and_temp_removed() {
+    let tmp = TempDir::new("nexoravoice-player-early");
+    let log = tmp.0.join("argv.txt");
+    let script = write_player_script(
+        &tmp.0,
+        "pw-play",
+        &format!(
+            "printf '%s\\n' \"$@\" > '{}'\n\
+             echo 'pw_context_connect() failed: Connection refused' >&2\n\
+             exit 1",
+            log.display()
+        ),
+    );
+    let info = PlayerInfo {
+        kind: PlayerKind::PwPlay,
+        path: script,
+    };
+    let wav = generate_sine_wav(22050, 440.0, 0.3, 0.4);
+    let err = start_playback_with_player(&wav, &info)
+        .err()
+        .expect("early failure must be reported, not shown as playing");
+    match &err {
+        VoiceError::AudioOutputFailed {
+            player,
+            exit_code,
+            stderr,
+        } => {
+            assert!(player.contains("PipeWire"), "player: {player}");
+            assert_eq!(*exit_code, Some(1));
+            assert!(stderr.contains("Connection refused"), "stderr: {stderr}");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+    let message = err.to_string();
+    assert!(message.contains("PipeWire"), "message: {message}");
+    assert!(message.contains("pipewire-audio"), "message: {message}");
+    assert!(message.contains("Connection refused"), "message: {message}");
+    assert!(!logged_temp_wav(&log).exists(), "temp WAV removed after failure");
+}
+
+#[cfg(unix)]
+#[test]
+fn player_late_failure_is_available_after_playback_ends() {
+    let tmp = TempDir::new("nexoravoice-player-late");
+    let script = write_player_script(
+        &tmp.0,
+        "paplay",
+        "sleep 0.6\necho 'device busy' >&2\nexit 3",
+    );
+    let info = PlayerInfo {
+        kind: PlayerKind::Paplay,
+        path: script,
+    };
+    let wav = generate_sine_wav(22050, 440.0, 0.3, 0.4);
+    let (handle, _) =
+        start_playback_with_player(&wav, &info).expect("player is still running after window");
+    let started = std::time::Instant::now();
+    while !handle.is_finished() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "mock player did not finish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    match handle.failure() {
+        Some(VoiceError::AudioOutputFailed {
+            exit_code, stderr, ..
+        }) => {
+            assert_eq!(exit_code, Some(3));
+            assert!(stderr.contains("device busy"), "stderr: {stderr}");
+        }
+        other => panic!("expected late audio output failure, got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn player_short_clean_exit_is_not_an_error() {
+    let tmp = TempDir::new("nexoravoice-player-clean");
+    let script = write_player_script(&tmp.0, "aplay", "exit 0");
+    let info = PlayerInfo {
+        kind: PlayerKind::Aplay,
+        path: script,
+    };
+    let wav = generate_sine_wav(22050, 440.0, 0.05, 0.4);
+    let (handle, _) = start_playback_with_player(&wav, &info).expect("clean exit is fine");
+    let started = std::time::Instant::now();
+    while !handle.is_finished() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(handle.failure().is_none());
+}
+
+#[test]
+fn preferred_player_is_used_only_when_installed() {
+    let pw = PlayerInfo {
+        kind: PlayerKind::PwPlay,
+        path: PathBuf::from("/usr/bin/pw-play"),
+    };
+    let aplay = PlayerInfo {
+        kind: PlayerKind::Aplay,
+        path: PathBuf::from("/usr/bin/aplay"),
+    };
+    let available = vec![pw.clone(), aplay.clone()];
+    assert_eq!(
+        choose_player(Some(PlayerKind::Aplay), &available).unwrap().kind,
+        PlayerKind::Aplay
+    );
+    // Not installed: automatic selection (first available) instead of a silent failure.
+    assert_eq!(
+        choose_player(Some(PlayerKind::Ffplay), &available).unwrap().kind,
+        PlayerKind::PwPlay
+    );
+    assert_eq!(choose_player(None, &available).unwrap().kind, PlayerKind::PwPlay);
+    assert!(choose_player(Some(PlayerKind::Aplay), &[]).is_none());
+}
+
+#[test]
+fn audio_output_hints_point_to_the_next_step() {
+    assert!(audio_output_hint("pw_context_connect() failed: Connection refused").contains("PipeWire"));
+    assert!(audio_output_hint("alsa: snd_pcm_open failed: No such device").contains("аудиоустройство"));
+    assert!(audio_output_hint("unknown problem").contains("другой аудиоплеер"));
+}
