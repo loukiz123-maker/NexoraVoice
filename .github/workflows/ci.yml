@@ -48,7 +48,7 @@ jobs:
           code=$?
           set -e
           if [ "$code" -ne 0 ]; then
-            echo "$out" | tail -n 40 | sed 's/^/::error::/'
+            echo "$out" | head -n 150 | sed 's/^/::error::/'
             exit "$code"
           fi
           echo "FORMAT_OK"

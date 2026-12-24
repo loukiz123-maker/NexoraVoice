@@ -847,7 +847,9 @@ fn piper_downloader_catalog_and_loopback_curl() {
 #[test]
 fn real_ffmpeg_compressed_export_flac_ogg_mp3_when_installed() {
     if detect_ffmpeg().is_none() {
-        eprintln!("SKIP real_ffmpeg_compressed_export_flac_ogg_mp3_when_installed: ffmpeg not installed");
+        eprintln!(
+            "SKIP real_ffmpeg_compressed_export_flac_ogg_mp3_when_installed: ffmpeg not installed"
+        );
         return;
     }
     let tmp = TempDir::new("nexoravoice-export");
