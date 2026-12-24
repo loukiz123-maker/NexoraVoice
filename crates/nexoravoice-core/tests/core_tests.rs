@@ -1033,7 +1033,8 @@ fn piper_text_goes_only_through_stdin_never_argv_or_shell() {
     assert_eq!(fs::read_to_string(&stdin_log).unwrap(), format!("{text}\n"));
     // None of the user text reaches argv.
     let argv = fs::read_to_string(&args_log).unwrap();
-    for needle in ["touch", "Қазақ", "двойные", "--help", "-s 999", "последняя"] {
+    for needle in ["touch", "Қазақ", "двойные", "--help", "-s 999", "последняя"]
+    {
         assert!(!argv.contains(needle), "user text leaked into argv: {argv}");
     }
     assert!(!marker.exists(), "shell substitution must never run");
