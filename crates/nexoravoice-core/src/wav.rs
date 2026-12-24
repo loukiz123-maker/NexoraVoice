@@ -367,14 +367,14 @@ pub fn encode_pcm16_processed(
         after_pitch
     };
 
+    // Целевой пик: −1.0 dBFS (~0.89125) для безопасного запаса перед монтажом.
+    let target_peak = 10.0_f32.powf(-1.0 / 20.0);
     let norm_gain = if normalize_peak {
         let raw_peak = working
             .samples
             .iter()
             .fold(0.0_f32, |acc, &s| acc.max(s.abs()));
         if raw_peak > 1e-4 {
-            // Целевой пик: −1.0 dBFS (~0.89125) для безопасного запаса перед монтажом.
-            let target_peak = 10.0_f32.powf(-1.0 / 20.0);
             target_peak / raw_peak
         } else {
             1.0
@@ -383,7 +383,13 @@ pub fn encode_pcm16_processed(
         1.0
     };
 
-    let gain = norm_gain * volume.clamp(0.0, 2.0);
+    // При нормализации громкость выше 1/target_peak (≈ +1 dB) вывела бы пик за 0 dBFS,
+    // поэтому усиление ограничивается. Без нормализации громкость работает как раньше.
+    let mut volume_gain = volume.clamp(0.0, 2.0);
+    if normalize_peak {
+        volume_gain = volume_gain.min(0.999 / target_peak);
+    }
+    let gain = norm_gain * volume_gain;
     let mut clipped: u64 = 0;
     let mut peak: f32 = 0.0;
     let mut pcm_bytes = Vec::with_capacity(working.samples.len() * 2);

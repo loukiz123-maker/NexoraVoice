@@ -271,6 +271,23 @@ fn config_roundtrip_and_helpers() {
 }
 
 #[test]
+fn normalized_output_does_not_clip_at_high_volume() {
+    // Нормализация ставит пик на −1 dBFS; громкость 2.0 не должна вывести его за 0 dBFS.
+    let decoded = DecodedWav {
+        sample_rate: 8000,
+        channels: 1,
+        samples: vec![0.0, 0.3, -0.6, 0.6, 0.2, -0.1],
+    };
+    let (_, stats) = encode_pcm16_processed(&decoded, 2.0, true, None, 0.0, 16);
+    assert_eq!(stats.clipped_samples, 0);
+    assert!(stats.peak_dbfs <= 0.0, "got {} dBFS", stats.peak_dbfs);
+
+    // Без нормализации громкость 2.0 по-прежнему усиливает и клиппит (поведение не меняется).
+    let (_, raw_stats) = encode_pcm16_processed(&decoded, 2.0, false, None, 0.0, 16);
+    assert!(raw_stats.clipped_samples > 0);
+}
+
+#[test]
 fn peak_normalization_and_linear_resampling() {
     // Тихий сигнал (−20 dBFS = амплитуда 0.1) должен нормализоваться примерно к −1.0 dBFS.
     let quiet = generate_sine_wav(22050, 440.0, 0.2, 0.1);
