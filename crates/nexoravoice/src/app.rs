@@ -59,6 +59,8 @@ pub struct NexoraVoiceApp {
     active_player_name: Option<String>,
 
     status_message: Option<(String, bool)>,
+    /// Journal file of the most recent logged error, for the "Открыть журнал" action.
+    journal_path: Option<PathBuf>,
     pending_overwrite: Option<(PathBuf, Vec<u8>, OutputFormat)>,
     show_info_modal: bool,
     show_downloader_modal: bool,
@@ -144,6 +146,7 @@ impl NexoraVoiceApp {
             playback: None,
             active_player_name: None,
             status_message: None,
+            journal_path: None,
             pending_overwrite: None,
             show_info_modal: false,
             show_downloader_modal: false,
@@ -180,7 +183,8 @@ impl NexoraVoiceApp {
         let failure = self.playback.take().and_then(|h| h.failure());
         self.active_player_name = None;
         if let Some(err) = failure {
-            self.set_error(err.to_string());
+            let text = self.describe_error(&err);
+            self.set_error(text);
         }
         false
     }
@@ -311,7 +315,8 @@ impl NexoraVoiceApp {
                     Some((format!("Воспроизведение через {}...", kind.name()), false));
             }
             Err(err) => {
-                self.set_error(err.to_string());
+                let text = self.describe_error(&err);
+                self.set_error(text);
             }
         }
     }
@@ -422,6 +427,26 @@ impl NexoraVoiceApp {
         self.status_message = Some((msg.into(), true));
     }
 
+    /// Short user-facing description: category, message and next step. Journaled errors
+    /// also get the journal path. Cancelling stays a plain message.
+    fn describe_error(&mut self, err: &nexoravoice_core::VoiceError) -> String {
+        let category = err.category();
+        if category == nexoravoice_core::ErrorCategory::Cancelled {
+            return err.to_string();
+        }
+        let mut text = format!(
+            "{}. {}\nЧто делать: {}",
+            category.title_ru(),
+            err,
+            category.next_step_ru()
+        );
+        if let Some(path) = nexoravoice_core::journal::journal_error(err) {
+            text.push_str(&format!("\nПодробности в журнале: {}", path.display()));
+            self.journal_path = Some(path);
+        }
+        text
+    }
+
     fn persist_config_if_dirty(&mut self) {
         if !self.config_dirty {
             return;
@@ -522,7 +547,8 @@ impl NexoraVoiceApp {
                         self.active_synth_key = None;
                     }
                     let is_cancel = matches!(error, nexoravoice_core::VoiceError::Cancelled);
-                    self.status_message = Some((error.to_string(), !is_cancel));
+                    let text = self.describe_error(&error);
+                    self.status_message = Some((text, !is_cancel));
                 }
                 WorkerEvent::Saved {
                     path,
@@ -549,7 +575,8 @@ impl NexoraVoiceApp {
                     self.pending_overwrite = Some((path, wav_bytes, format));
                 }
                 WorkerEvent::SaveFailed(err) => {
-                    self.set_error(err.to_string());
+                    let text = self.describe_error(&err);
+                    self.set_error(text);
                 }
                 WorkerEvent::CatalogLoaded(list) => {
                     let count = list.len();
@@ -561,7 +588,8 @@ impl NexoraVoiceApp {
                 }
                 WorkerEvent::CatalogFailed(err) => {
                     let is_cancel = matches!(err, nexoravoice_core::VoiceError::Cancelled);
-                    self.dl_status = Some((err.to_string(), !is_cancel));
+                    let text = self.describe_error(&err);
+                    self.dl_status = Some((text, !is_cancel));
                 }
                 WorkerEvent::ModelDownloaded { key, path } => {
                     self.dl_status = Some((
@@ -576,7 +604,8 @@ impl NexoraVoiceApp {
                 }
                 WorkerEvent::ModelDownloadFailed(err) => {
                     let is_cancel = matches!(err, nexoravoice_core::VoiceError::Cancelled);
-                    self.dl_status = Some((err.to_string(), !is_cancel));
+                    let text = self.describe_error(&err);
+                    self.dl_status = Some((text, !is_cancel));
                 }
             }
         }
@@ -1477,6 +1506,7 @@ impl NexoraVoiceApp {
                 // Баннер статуса / ошибки
                 let mut copy_saved_path: Option<String> = None;
                 let mut open_saved_folder: Option<PathBuf> = None;
+                let mut open_journal_folder = false;
                 if let Some((msg, is_err)) = &self.status_message {
                     ui.add_space(8.0);
                     let (fill, stroke, text_col) = if *is_err {
@@ -1493,6 +1523,9 @@ impl NexoraVoiceApp {
                             ui.set_width(ui.available_width());
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(msg).size(12.5).color(text_col));
+                                if *is_err && self.journal_path.is_some() && ui.small_button("Открыть журнал").clicked() {
+                                    open_journal_folder = true;
+                                }
                                 if !*is_err && (msg.starts_with("Сохранено") || msg.starts_with("Путь к WAV")) {
                                     if let Some(saved) = &self.last_saved_path {
                                         if ui.small_button("Копировать путь").clicked() {
@@ -1516,6 +1549,17 @@ impl NexoraVoiceApp {
                 }
                 if let Some(folder) = open_saved_folder {
                     let _ = Command::new("xdg-open").arg(folder).spawn();
+                }
+                if open_journal_folder {
+                    if let Some(journal) = self.journal_path.clone() {
+                        let folder = journal.parent().map(PathBuf::from).unwrap_or_default();
+                        if Command::new("xdg-open").arg(folder).spawn().is_err() {
+                            self.status_message = Some((
+                                format!("Не удалось открыть папку журнала: {}", journal.display()),
+                                true,
+                            ));
+                        }
+                    }
                 }
             });
     }
