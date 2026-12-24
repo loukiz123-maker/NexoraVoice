@@ -54,13 +54,13 @@ jobs:
           echo "FORMAT_OK"
 
       - name: Run unit & integration tests (incl. espeak-ng, ffmpeg, WSOLA pitch, RHVoice mock, curl downloader)
-        run: cargo test --workspace -- --nocapture
+        run: cargo test --workspace --locked -- --nocapture
 
       - name: Run clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Build release binary
-        run: cargo build --release --workspace
+        run: cargo build --release --workspace --locked
 
       - name: End-to-end release binary CLI check & RU/KZ WAV/FLAC/OGG/MP3 synthesis
         run: |
