@@ -62,28 +62,6 @@ impl Drop for TempWorkDir {
     }
 }
 
-#[cfg(test)]
-mod temp_work_dir_tests {
-    use super::TempWorkDir;
-
-    #[test]
-    fn creates_private_dir_and_removes_it_on_drop() {
-        let path = {
-            let work = TempWorkDir::create("nexoravoice-unit").unwrap();
-            let p = work.path().to_path_buf();
-            assert!(p.is_dir());
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
-                assert_eq!(mode, 0o700);
-            }
-            p
-        };
-        assert!(!path.exists());
-    }
-}
-
 pub fn discover_engines(custom_piper_dirs: &[PathBuf]) -> Vec<EngineInfo> {
     vec![
         espeak::probe_engine(),
@@ -170,5 +148,27 @@ pub fn reprocess_audio(
         voice_label: audio.voice_label.clone(),
         engine: audio.engine,
         raw_decoded: audio.raw_decoded.clone(),
+    }
+}
+
+#[cfg(test)]
+mod temp_work_dir_tests {
+    use super::TempWorkDir;
+
+    #[test]
+    fn creates_private_dir_and_removes_it_on_drop() {
+        let path = {
+            let work = TempWorkDir::create("nexoravoice-unit").unwrap();
+            let p = work.path().to_path_buf();
+            assert!(p.is_dir());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o700);
+            }
+            p
+        };
+        assert!(!path.exists());
     }
 }
