@@ -4,6 +4,7 @@ pub mod engines;
 pub mod error;
 pub mod export;
 pub mod model;
+pub mod journal;
 pub mod player;
 pub mod wav;
 
@@ -16,7 +17,7 @@ pub use downloader::{
     PIPER_RESOLVE_BASE_URL, PIPER_VOICES_JSON_URL,
 };
 pub use engines::{discover_engines, discover_voices, reprocess_audio, synthesize};
-pub use error::{VoiceError, VoiceResult};
+pub use error::{ErrorCategory, VoiceError, VoiceResult};
 pub use export::{detect_ffmpeg, export_audio_atomic, export_audio_with_ffmpeg, OutputFormat};
 pub use model::{
     estimate_duration_secs, format_bytes_ru, format_duration_ru, language_label_ru,
