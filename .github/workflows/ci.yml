@@ -54,7 +54,18 @@ jobs:
           echo "FORMAT_OK"
 
       - name: Run unit & integration tests (incl. espeak-ng, ffmpeg, WSOLA pitch, RHVoice mock, curl downloader)
-        run: cargo test --workspace --locked -- --nocapture
+        run: |
+          set +e
+          cargo test --workspace --locked -- --nocapture > /tmp/nv-test.log 2>&1
+          code=$?
+          set -e
+          cat /tmp/nv-test.log
+          if [ "$code" -ne 0 ]; then
+            # Failure details as annotations: the full log is not downloadable from the sandbox.
+            grep -n -E "panicked|FAILED|failures:|assertion|left:|right:|error(\[|:)|test result" /tmp/nv-test.log | head -n 60 | sed 's/^/::error::/'
+            tail -n 40 /tmp/nv-test.log | sed 's/^/::error::/'
+            exit "$code"
+          fi
 
       - name: Run clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
