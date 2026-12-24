@@ -9,6 +9,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static PIPER_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -489,18 +490,49 @@ fn guess_quality_from_filename(stem: &str) -> String {
     }
 }
 
+/// Команда Piper и имя опции вывода, найденные один раз. Без кэша каждая фраза запускала
+/// `--version` и `--help` ещё до самого синтеза. Пока Piper не найден, кэш пуст и поиск
+/// повторяется, поэтому установка Piper подхватывается без перезапуска.
+static PIPER_SYNTH_CACHE: Mutex<Option<(PiperCommand, &'static str)>> = Mutex::new(None);
+
+fn synthesis_command() -> Option<(PiperCommand, &'static str)> {
+    let mut cache = PIPER_SYNTH_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(hit) = cache.as_ref() {
+        return Some(hit.clone());
+    }
+    let (cmd, _) = find_command()?;
+    let flag = output_file_flag(&cmd);
+    *cache = Some((cmd.clone(), flag));
+    Some((cmd, flag))
+}
+
 pub fn synthesize_raw_wav(req: &SynthesisRequest, cancel: &AtomicBool) -> VoiceResult<Vec<u8>> {
-    let Some((piper_cmd, _)) = find_command() else {
+    let Some((piper_cmd, flag)) = synthesis_command() else {
         return Err(VoiceError::EngineNotInstalled {
             engine: EngineKind::Piper.display_name(),
             hint: EngineKind::Piper.install_hint_cachyos(),
         });
     };
-    synthesize_raw_wav_with_command(&piper_cmd, req, cancel)
+    synthesize_with_flag(&piper_cmd, flag, req, cancel)
 }
 
 pub fn synthesize_raw_wav_with_command(
     piper_cmd: &PiperCommand,
+    req: &SynthesisRequest,
+    cancel: &AtomicBool,
+) -> VoiceResult<Vec<u8>> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(VoiceError::Cancelled);
+    }
+    let flag = output_file_flag(piper_cmd);
+    synthesize_with_flag(piper_cmd, flag, req, cancel)
+}
+
+fn synthesize_with_flag(
+    piper_cmd: &PiperCommand,
+    output_flag: &str,
     req: &SynthesisRequest,
     cancel: &AtomicBool,
 ) -> VoiceResult<Vec<u8>> {
@@ -537,7 +569,7 @@ pub fn synthesize_raw_wav_with_command(
         .arg(model_path)
         .arg("--config")
         .arg(config_path)
-        .arg(output_file_flag(piper_cmd))
+        .arg(output_flag)
         .arg(&wav_path)
         .arg("--length_scale")
         .arg(format!("{length_scale:.3}"));
