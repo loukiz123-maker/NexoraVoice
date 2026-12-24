@@ -896,3 +896,182 @@ fn real_ffmpeg_compressed_export_flac_ogg_mp3_when_installed() {
         );
     }
 }
+
+/// Writes a Piper stand-in that answers `--help` with `help_text`, records its argv and
+/// stdin, and copies `sample` to whichever output path it is given. Returns the script,
+/// argv log and stdin log paths.
+#[cfg(unix)]
+fn write_piper_mock(
+    dir: &std::path::Path,
+    help_text: &str,
+    sample: &std::path::Path,
+) -> (PathBuf, PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let args_log = dir.join("args.txt");
+    let stdin_log = dir.join("stdin.txt");
+    let script = r#"#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "--help" ]]; then
+  printf '%s\n' '@HELP@'
+  exit 0
+fi
+printf '%s\n' "$@" > '@ARGS@'
+cat > '@STDIN@'
+out=""
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "--output_file" || "$1" == "--output-file" ]]; then out="$2"; shift 2; else shift; fi
+done
+cp '@SAMPLE@' "$out"
+"#
+    .replace("@HELP@", help_text)
+    .replace("@ARGS@", &args_log.display().to_string())
+    .replace("@STDIN@", &stdin_log.display().to_string())
+    .replace("@SAMPLE@", &sample.display().to_string());
+    let mock_bin = dir.join("mock-piper.sh");
+    fs::write(&mock_bin, script).unwrap();
+    let mut perms = fs::metadata(&mock_bin).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&mock_bin, perms).unwrap();
+    (mock_bin, args_log, stdin_log)
+}
+
+#[cfg(unix)]
+fn piper_test_request(dir: &std::path::Path, text: &str) -> SynthesisRequest {
+    let model = dir.join("mock-kk.onnx");
+    let cfg = dir.join("mock-kk.onnx.json");
+    fs::write(&model, b"placeholder").unwrap();
+    fs::write(
+        &cfg,
+        r#"{
+            "audio": { "sample_rate": 22050, "quality": "high" },
+            "language": { "code": "kk_KZ", "name_native": "Қазақша" },
+            "dataset": "mock-kk",
+            "num_speakers": 1,
+            "inference": { "length_scale": 1.0 }
+        }"#,
+    )
+    .unwrap();
+    let voice = piper::scan_voices_in_dirs(&[dir.to_path_buf()])
+        .into_iter()
+        .find(|v| v.model_path.as_ref() == Some(&model))
+        .expect("mock piper voice discovered");
+    SynthesisRequest {
+        text: text.to_string(),
+        voice,
+        speed: 1.0,
+        volume: 1.0,
+        pitch: 50,
+        normalize_peak: false,
+        target_sample_rate: TargetSampleRate::Native,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn piper_output_flag_follows_installed_cli_help() {
+    let tmp = TempDir::new("nexoravoice-piper-flag");
+    let sample = tmp.0.join("sample.wav");
+    fs::write(&sample, generate_sine_wav(22050, 440.0, 0.2, 0.4)).unwrap();
+    let cancel = AtomicBool::new(false);
+
+    // Current piper-tts (piper1-gpl) advertises --output-file.
+    let modern_dir = tmp.0.join("modern");
+    fs::create_dir_all(&modern_dir).unwrap();
+    let (modern_bin, modern_args, _) = write_piper_mock(
+        &modern_dir,
+        "  -f OUTPUT_FILE, --output-file OUTPUT_FILE",
+        &sample,
+    );
+    let req = piper_test_request(&modern_dir, "Сәлем");
+    piper::synthesize_raw_wav_with_command(&piper::PiperCommand::Binary(modern_bin), &req, &cancel)
+        .expect("modern piper CLI accepts --output-file");
+    let argv = fs::read_to_string(&modern_args).unwrap();
+    assert!(argv.contains("--output-file"), "argv: {argv}");
+    assert!(!argv.contains("--output_file"), "argv: {argv}");
+
+    // Legacy binary advertises only --output_file.
+    let legacy_dir = tmp.0.join("legacy");
+    fs::create_dir_all(&legacy_dir).unwrap();
+    let (legacy_bin, legacy_args, _) = write_piper_mock(
+        &legacy_dir,
+        "  -f OUTPUT_FILE, --output_file OUTPUT_FILE",
+        &sample,
+    );
+    let req = piper_test_request(&legacy_dir, "Сәлем");
+    piper::synthesize_raw_wav_with_command(&piper::PiperCommand::Binary(legacy_bin), &req, &cancel)
+        .expect("legacy piper CLI accepts --output_file");
+    let argv = fs::read_to_string(&legacy_args).unwrap();
+    assert!(argv.contains("--output_file"), "argv: {argv}");
+    assert!(!argv.contains("--output-file"), "argv: {argv}");
+}
+
+#[cfg(unix)]
+#[test]
+fn piper_text_goes_only_through_stdin_never_argv_or_shell() {
+    let tmp = TempDir::new("nexoravoice-piper-text");
+    let sample = tmp.0.join("sample.wav");
+    fs::write(&sample, generate_sine_wav(22050, 440.0, 0.2, 0.4)).unwrap();
+    let marker = tmp.0.join("must-not-exist");
+    let text = format!(
+        "--help -s 999 $(touch {m}) `touch {m}` ; \"двойные\" 'одинарные'\n\
+         Қазақ тілі: Ә Ғ Қ Ң Ө Ұ Ү Һ І, ’апостроф’ ʼ\n\
+         последняя строка",
+        m = marker.display()
+    );
+    let (mock_bin, args_log, stdin_log) = write_piper_mock(
+        &tmp.0,
+        "  -f OUTPUT_FILE, --output-file OUTPUT_FILE",
+        &sample,
+    );
+    let req = piper_test_request(&tmp.0, &text);
+    let cancel = AtomicBool::new(false);
+    piper::synthesize_raw_wav_with_command(&piper::PiperCommand::Binary(mock_bin), &req, &cancel)
+        .expect("mock piper synthesis with hostile text");
+
+    // The exact text, followed by one newline, arrives on stdin.
+    assert_eq!(fs::read_to_string(&stdin_log).unwrap(), format!("{text}\n"));
+    // None of the user text reaches argv.
+    let argv = fs::read_to_string(&args_log).unwrap();
+    for needle in ["touch", "Қазақ", "двойные", "--help", "-s 999", "последняя"] {
+        assert!(!argv.contains(needle), "user text leaked into argv: {argv}");
+    }
+    assert!(!marker.exists(), "shell substitution must never run");
+}
+
+#[test]
+fn real_espeak_text_with_shell_and_option_like_content_is_spoken_not_executed() {
+    if espeak::find_binary().is_none() {
+        eprintln!("SKIP: espeak-ng not installed in this environment");
+        return;
+    }
+    let voices = espeak::list_voices().expect("list espeak-ng voices");
+    let ru = voices
+        .iter()
+        .find(|v| v.lang_code == "ru")
+        .expect("espeak-ng Russian voice")
+        .clone();
+    let tmp = TempDir::new("nexoravoice-espeak-text");
+    let marker = tmp.0.join("must-not-exist");
+    let text = format!(
+        "--help -s 999 $(touch {m}) `touch {m}` ; {m} \"двойные\" 'одинарные'\n\
+         Сәлем, Қазақстан: Ә Ғ Қ Ң Ө Ұ Ү Һ І.",
+        m = marker.display()
+    );
+    let cancel = AtomicBool::new(false);
+    let audio = synthesize(
+        &SynthesisRequest {
+            text,
+            voice: ru,
+            speed: 1.0,
+            volume: 1.0,
+            pitch: 50,
+            normalize_peak: false,
+            target_sample_rate: TargetSampleRate::Native,
+        },
+        &cancel,
+    )
+    .expect("espeak-ng speaks hostile text without treating it as options");
+    assert!(audio.stats.duration_secs > 0.5);
+    assert!(!marker.exists(), "shell substitution must never run");
+}
