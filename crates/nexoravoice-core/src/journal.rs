@@ -59,11 +59,14 @@ pub fn append_error_to(path: &Path, category: ErrorCategory, detail: &str) -> Vo
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let detail: String = detail
-        .chars()
-        .take(MAX_DETAIL_CHARS)
-        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
-        .collect();
+    // One journal line per entry: multi-line details are joined with " | ".
+    let joined = detail
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let detail: String = joined.chars().take(MAX_DETAIL_CHARS).collect();
     let line = format!("[{stamp}] {category:?}: {detail}\n");
     let mut file = OpenOptions::new()
         .create(true)
