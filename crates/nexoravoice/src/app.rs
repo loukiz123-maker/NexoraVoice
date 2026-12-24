@@ -24,6 +24,11 @@ const SAMPLE_RU: &str =
     "Привет! Это локальная проверка озвучивания текста в NexoraVoice для NexoraStudio.";
 const SAMPLE_KK: &str = "Сәлем! Бұл NexoraVoice бағдарламасында қазақ тілін жергілікті тексеру: Ә, Ғ, Қ, Ң, Ө, Ұ, Ү, Һ, І.";
 
+/// Буквы казахского алфавита, которых нет в русском: по ним распознаётся казахский текст.
+fn has_kazakh_letters(text: &str) -> bool {
+    text.chars().any(|c| "әғқңөұүһіӘҒҚҢӨҰҮҺІ".contains(c))
+}
+
 pub struct NexoraVoiceApp {
     config: AppConfig,
     worker: WorkerPool,
@@ -163,6 +168,66 @@ impl NexoraVoiceApp {
         app
     }
 
+    /// Выбирает установленный голос языка `lang`, предпочитая Piper. Возвращает false, если голоса нет.
+    fn select_voice_for_language(&mut self, lang: &str) -> bool {
+        if self.current_voice().is_some_and(|v| v.lang_short == lang) {
+            return true;
+        }
+        let pick = self
+            .voices
+            .iter()
+            .find(|v| v.lang_short == lang && v.engine == EngineKind::Piper)
+            .or_else(|| self.voices.iter().find(|v| v.lang_short == lang))
+            .map(|v| v.id.clone());
+        match pick {
+            Some(id) => {
+                self.selected_voice_id = Some(id);
+                self.config_dirty = true;
+                self.persist_config_if_dirty();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Фильтр языка «Русский», «Казахский» или «Английский» сразу выбирает голос этого языка.
+    /// Раньше фильтр менял только список, и текст читал прежний голос (часто русский).
+    fn follow_language_filter(&mut self) {
+        let lang = match &self.lang_filter {
+            LanguageFilter::Russian => "ru",
+            LanguageFilter::Kazakh => "kk",
+            LanguageFilter::English => "en",
+            _ => return,
+        };
+        if !self.select_voice_for_language(lang) {
+            self.set_error(format!("Голос для языка «{lang}» не установлен."));
+        }
+    }
+
+    /// Голос для озвучивания или сохранения текущего текста.
+    /// Если в тексте казахские буквы, а выбран другой голос, переключает на казахский.
+    /// Без казахского голоса возвращает None с ошибкой: текст не читается неверным голосом.
+    fn voice_for_text(&mut self) -> Option<VoiceInfo> {
+        let Some(voice) = self.current_voice().cloned() else {
+            self.set_error("Сначала выберите доступный установленный голос.");
+            return None;
+        };
+        if voice.lang_short == "kk" || !has_kazakh_letters(&self.text) {
+            return Some(voice);
+        }
+        if self.select_voice_for_language("kk") {
+            self.status_message = Some((
+                "В тексте казахские буквы: выбран казахский голос.".to_string(),
+                false,
+            ));
+            return self.current_voice().cloned();
+        }
+        self.set_error(
+            "В тексте казахские буквы, но казахский голос не установлен. Установите голос kk или уберите казахские буквы.",
+        );
+        None
+    }
+
     fn current_voice(&self) -> Option<&VoiceInfo> {
         let id = self.selected_voice_id.as_deref()?;
         self.voices.iter().find(|v| v.id == id)
@@ -238,8 +303,7 @@ impl NexoraVoiceApp {
     }
 
     fn start_listen(&mut self) {
-        let Some(voice) = self.current_voice().cloned() else {
-            self.set_error("Сначала выберите доступный установленный голос.");
+        let Some(voice) = self.voice_for_text() else {
             return;
         };
         if self.text.trim().is_empty() {
@@ -275,8 +339,7 @@ impl NexoraVoiceApp {
     }
 
     fn start_save_audio(&mut self) {
-        let Some(voice) = self.current_voice().cloned() else {
-            self.set_error("Сначала выберите доступный установленный голос.");
+        let Some(voice) = self.voice_for_text() else {
             return;
         };
         if self.text.trim().is_empty() {
@@ -1129,6 +1192,7 @@ impl NexoraVoiceApp {
                             .clicked()
                         {
                             self.lang_filter = f;
+                            self.follow_language_filter();
                         }
                     }
                 });
@@ -1388,6 +1452,7 @@ impl NexoraVoiceApp {
                         {
                             self.text = SAMPLE_KK.to_string();
                             self.lang_filter = LanguageFilter::Kazakh;
+                            self.follow_language_filter();
                         }
                         if ui
                             .button("Тест RU")
@@ -1396,6 +1461,7 @@ impl NexoraVoiceApp {
                         {
                             self.text = SAMPLE_RU.to_string();
                             self.lang_filter = LanguageFilter::Russian;
+                            self.follow_language_filter();
                         }
                     });
                 });
@@ -2034,5 +2100,18 @@ impl eframe::App for NexoraVoiceApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop_all();
         self.persist_config_if_dirty();
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::has_kazakh_letters;
+
+    #[test]
+    fn detects_kazakh_only_letters() {
+        assert!(has_kazakh_letters("Сәлем"));
+        assert!(has_kazakh_letters("Қазақстан"));
+        assert!(has_kazakh_letters("Ңұрсұлтан"));
+        assert!(!has_kazakh_letters("Привет, мир! Ёж 123"));
     }
 }
