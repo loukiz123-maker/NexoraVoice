@@ -3,8 +3,8 @@ pub mod downloader;
 pub mod engines;
 pub mod error;
 pub mod export;
-pub mod model;
 pub mod journal;
+pub mod model;
 pub mod player;
 pub mod wav;
 
