@@ -239,6 +239,7 @@ fn config_roundtrip_and_helpers() {
         favorite_voices: vec!["espeak-ng:ru".to_string(), "espeak-ng:kk".to_string()],
         last_export_dir: Some(PathBuf::from("/tmp/export")),
         custom_piper_dirs: vec![PathBuf::from("/tmp/voices")],
+        preferred_player: Some("aplay".to_string()),
     };
     save_config_to(&cfg_path, &cfg).expect("save config");
     let loaded = load_config_from(&cfg_path);
@@ -250,6 +251,7 @@ fn config_roundtrip_and_helpers() {
     assert!(loaded.normalize_peak);
     assert_eq!(loaded.target_sample_rate, TargetSampleRate::Hz48000);
     assert_eq!(loaded.output_format, OutputFormat::Flac);
+    assert_eq!(loaded.preferred_player.as_deref(), Some("aplay"));
     assert_eq!(loaded.favorite_voices.len(), 2);
 
     // Обратная совместимость со старым форматом конфига без новых полей.
