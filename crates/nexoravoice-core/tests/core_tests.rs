@@ -1276,3 +1276,138 @@ fn audio_output_hints_point_to_the_next_step() {
     );
     assert!(audio_output_hint("unknown problem").contains("другой аудиоплеер"));
 }
+
+// ---------- User-facing error categories and the local journal ----------
+
+use nexoravoice_core::journal::{append_error_to, journal_error};
+use nexoravoice_core::ErrorCategory;
+
+#[test]
+fn error_variants_map_to_user_facing_categories() {
+    let engine_missing = VoiceError::EngineNotInstalled {
+        engine: "espeak-ng",
+        hint: "sudo pacman -S espeak-ng",
+    };
+    assert_eq!(engine_missing.category(), ErrorCategory::EngineMissing);
+    let ffmpeg_missing = VoiceError::EngineNotInstalled {
+        engine: "ffmpeg (для экспорта FLAC/OGG/MP3)",
+        hint: "sudo pacman -S ffmpeg",
+    };
+    assert_eq!(ffmpeg_missing.category(), ErrorCategory::Conversion);
+    assert_eq!(
+        VoiceError::ProcessFailed {
+            program: "ffmpeg".to_string(),
+            message: "boom".to_string()
+        }
+        .category(),
+        ErrorCategory::Conversion
+    );
+    assert_eq!(VoiceError::EmptyText.category(), ErrorCategory::EmptyText);
+    assert_eq!(
+        VoiceError::VoiceNotFound("piper:x".to_string()).category(),
+        ErrorCategory::VoiceUnavailable
+    );
+    assert_eq!(VoiceError::Cancelled.category(), ErrorCategory::Cancelled);
+    assert_eq!(
+        VoiceError::ProcessFailed {
+            program: "espeak-ng".to_string(),
+            message: String::new()
+        }
+        .category(),
+        ErrorCategory::EngineFailed
+    );
+    assert_eq!(
+        VoiceError::AudioOutputFailed {
+            player: "pw-play".to_string(),
+            exit_code: Some(1),
+            stderr: String::new()
+        }
+        .category(),
+        ErrorCategory::AudioOutput
+    );
+    assert_eq!(VoiceError::NoAudioPlayer.category(), ErrorCategory::AudioOutput);
+    assert_eq!(
+        VoiceError::Config("Разрешён только защищённый протокол HTTPS.".to_string()).category(),
+        ErrorCategory::ModelDownload
+    );
+    assert_eq!(
+        VoiceError::Config("Ошибка настроек".to_string()).category(),
+        ErrorCategory::Settings
+    );
+    assert_eq!(
+        VoiceError::FileAlreadyExists(PathBuf::from("/tmp/x.wav")).category(),
+        ErrorCategory::FileExists
+    );
+    assert_eq!(
+        VoiceError::Io {
+            context: "c".to_string(),
+            message: "m".to_string()
+        }
+        .category(),
+        ErrorCategory::FileWrite
+    );
+}
+
+#[test]
+fn every_category_has_a_title_and_a_next_step_and_only_real_problems_are_journaled() {
+    let all = [
+        ErrorCategory::EmptyText,
+        ErrorCategory::EngineMissing,
+        ErrorCategory::VoiceUnavailable,
+        ErrorCategory::EngineFailed,
+        ErrorCategory::AudioOutput,
+        ErrorCategory::Conversion,
+        ErrorCategory::ModelDownload,
+        ErrorCategory::FileWrite,
+        ErrorCategory::FileExists,
+        ErrorCategory::Cancelled,
+        ErrorCategory::Settings,
+    ];
+    for c in all {
+        assert!(!c.title_ru().is_empty(), "{c:?} has a title");
+        assert!(!c.next_step_ru().is_empty(), "{c:?} has a next step");
+    }
+    assert!(!ErrorCategory::Cancelled.is_journaled());
+    assert!(!ErrorCategory::EmptyText.is_journaled());
+    assert!(!ErrorCategory::FileExists.is_journaled());
+    assert!(ErrorCategory::AudioOutput.is_journaled());
+    assert!(journal_error(&VoiceError::Cancelled).is_none());
+}
+
+#[test]
+fn journal_appends_one_line_per_error_and_rotates_when_large() {
+    let tmp = TempDir::new("nexoravoice-journal");
+    let path = tmp.0.join("state").join("nexoravoice").join("nexoravoice.log");
+
+    append_error_to(
+        &path,
+        ErrorCategory::AudioOutput,
+        "first line\nsecond line of the same error",
+    )
+    .expect("append first entry");
+    append_error_to(&path, ErrorCategory::ModelDownload, "second").expect("append second entry");
+    let text = fs::read_to_string(&path).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "one line per entry: {text:?}");
+    assert!(lines[0].contains("AudioOutput: first line | second line"));
+    assert!(lines[1].contains("ModelDownload: second"));
+
+    // Above 1 MiB the journal is rotated to `.log.1` and a new file starts.
+    fs::write(&path, vec![b'x'; 1024 * 1024 + 10]).unwrap();
+    append_error_to(&path, ErrorCategory::FileWrite, "after rotation").unwrap();
+    let rotated = path.with_extension("log.1");
+    assert!(rotated.exists(), "old journal kept as .log.1");
+    let fresh = fs::read_to_string(&path).unwrap();
+    assert!(fresh.contains("after rotation"));
+    assert!(fresh.len() < 1024, "new journal is small: {}", fresh.len());
+}
+
+#[test]
+fn journal_truncates_very_long_details() {
+    let tmp = TempDir::new("nexoravoice-journal-long");
+    let path = tmp.0.join("nexoravoice.log");
+    let long = "я".repeat(5000);
+    append_error_to(&path, ErrorCategory::EngineFailed, &long).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.chars().count() < 2100, "entry is truncated");
+}
