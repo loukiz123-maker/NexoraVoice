@@ -48,13 +48,50 @@ pub fn find_command() -> Option<(PiperCommand, Option<String>)> {
             }
         }
     }
-    if let Some(py) = which_in_path("python3") {
+    // Interpreters to try for `python -m piper_tts`: first the venv that README.md
+    // tells users to create, then whatever `python3` is on PATH.
+    let venv_python = home_dir()
+        .ok()
+        .map(|h| h.join(".local/share/piper-venv/bin/python"))
+        .filter(|p| p.is_file());
+    for py in venv_python.into_iter().chain(which_in_path("python3")) {
         let cmd = PiperCommand::PythonModule(py);
         if let Some(ver) = verify_piper_version(&cmd) {
             return Some((cmd, Some(ver)));
         }
     }
     None
+}
+
+/// Name of the output-file option understood by the installed Piper.
+///
+/// piper-tts 1.x (pip package `piper-tts`, from `piper1-gpl`) accepts `--output-file`.
+/// The legacy C++ `piper` binary accepted `--output_file`. argparse does not treat
+/// `_` and `-` as equal, so the wrong spelling makes the whole call fail. The option
+/// is picked from the command's own `--help` text; the modern spelling is the default.
+pub(crate) fn output_file_flag(cmd: &PiperCommand) -> &'static str {
+    let Ok(out) = cmd
+        .command()
+        .arg("--help")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+    else {
+        return "--output-file";
+    };
+    let help = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    if help.contains("--output-file") {
+        "--output-file"
+    } else if help.contains("--output_file") {
+        "--output_file"
+    } else {
+        "--output-file"
+    }
 }
 
 fn verify_piper_version(cmd: &PiperCommand) -> Option<String> {
@@ -500,7 +537,7 @@ pub fn synthesize_raw_wav_with_command(
         .arg(model_path)
         .arg("--config")
         .arg(config_path)
-        .arg("--output_file")
+        .arg(output_file_flag(piper_cmd))
         .arg(&wav_path)
         .arg("--length_scale")
         .arg(format!("{length_scale:.3}"));
