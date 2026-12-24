@@ -1,3 +1,4 @@
+use super::TempWorkDir;
 use crate::config::home_dir;
 use crate::engines::espeak::which_in_path;
 use crate::error::{VoiceError, VoiceResult};
@@ -8,11 +9,9 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-static PIPER_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub enum PiperCommand {
@@ -551,15 +550,9 @@ fn synthesize_with_flag(
         .as_ref()
         .ok_or_else(|| VoiceError::VoiceNotFound(req.voice.id.clone()))?;
 
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = PIPER_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let wav_path = std::env::temp_dir().join(format!(
-        "nexoravoice-piper-{}-{stamp}-{seq}.wav",
-        std::process::id()
-    ));
+    // Приватный каталог 0700: другой пользователь не сможет подменить WAV-файл.
+    let work = TempWorkDir::create("nexoravoice-piper")?;
+    let wav_path = work.path().join("output.wav");
 
     let base_ls = req.voice.base_length_scale.unwrap_or(1.0);
     let length_scale = (base_ls / req.clamped_speed()).clamp(0.35, 3.0);

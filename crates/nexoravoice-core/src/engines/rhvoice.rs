@@ -1,3 +1,4 @@
+use super::TempWorkDir;
 use crate::config::home_dir;
 use crate::engines::espeak::which_in_path;
 use crate::error::{VoiceError, VoiceResult};
@@ -6,10 +7,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-static RHVOICE_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 pub fn find_binary() -> Option<PathBuf> {
     which_in_path("RHVoice-test").or_else(|| which_in_path("rhvoice-test"))
@@ -242,20 +241,10 @@ pub fn synthesize_raw_wav_with_binary(
         return Err(VoiceError::Cancelled);
     }
 
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = RHVOICE_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_dir = std::env::temp_dir();
-    let txt_path = tmp_dir.join(format!(
-        "nexoravoice-rh-in-{}-{stamp}-{seq}.txt",
-        std::process::id()
-    ));
-    let wav_path = tmp_dir.join(format!(
-        "nexoravoice-rh-out-{}-{stamp}-{seq}.wav",
-        std::process::id()
-    ));
+    // Приватный каталог 0700: другой пользователь не сможет подменить файлы обмена.
+    let work = TempWorkDir::create("nexoravoice-rhvoice")?;
+    let txt_path = work.path().join("input.txt");
+    let wav_path = work.path().join("output.wav");
 
     fs::write(&txt_path, req.text.as_bytes()).map_err(|e| VoiceError::Io {
         context: "Не удалось создать временный текстовый файл для RHVoice".to_string(),

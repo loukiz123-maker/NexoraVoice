@@ -11,6 +11,79 @@ use crate::wav::{encode_pcm16_processed, parse_wav};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
+/// Приватный временный каталог (0700) для файлов обмена с движком.
+///
+/// Каталог создаётся через `create_dir`: он атомарно завершается ошибкой, если путь уже занят
+/// (в том числе симлинком), поэтому чужой пользователь не может подменить файлы внутри.
+/// Каталог и всё его содержимое удаляются при выходе из области видимости.
+pub(crate) struct TempWorkDir(std::path::PathBuf);
+
+impl TempWorkDir {
+    pub(crate) fn create(prefix: &str) -> VoiceResult<Self> {
+        let base = std::env::temp_dir();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        for attempt in 0..32u32 {
+            let dir = base.join(format!("{prefix}-{}-{stamp}-{attempt}", std::process::id()));
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(VoiceError::Io {
+                        context: "Не удалось создать временный каталог".to_string(),
+                        message: e.to_string(),
+                    });
+                }
+            }
+        }
+        Err(VoiceError::Io {
+            context: "Не удалось создать временный каталог".to_string(),
+            message: "все варианты имени заняты".to_string(),
+        })
+    }
+
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempWorkDir {
+    fn drop(&mut self) {
+        // remove_dir_all не переходит по симлинкам: удаляется только сам каталог и его содержимое.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod temp_work_dir_tests {
+    use super::TempWorkDir;
+
+    #[test]
+    fn creates_private_dir_and_removes_it_on_drop() {
+        let path = {
+            let work = TempWorkDir::create("nexoravoice-unit").unwrap();
+            let p = work.path().to_path_buf();
+            assert!(p.is_dir());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o700);
+            }
+            p
+        };
+        assert!(!path.exists());
+    }
+}
+
 pub fn discover_engines(custom_piper_dirs: &[PathBuf]) -> Vec<EngineInfo> {
     vec![
         espeak::probe_engine(),
