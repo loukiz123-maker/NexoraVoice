@@ -302,11 +302,7 @@ impl WorkerPool {
                     );
                 }
                 Err(err) => {
-                    deliver_unless_cancelled(
-                        &cancel,
-                        &tx,
-                        WorkerEvent::ModelDownloadFailed(err),
-                    );
+                    deliver_unless_cancelled(&cancel, &tx, WorkerEvent::ModelDownloadFailed(err));
                 }
             }
             ctx.request_repaint();
