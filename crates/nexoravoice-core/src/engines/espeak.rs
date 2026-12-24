@@ -48,7 +48,9 @@ pub fn probe_engine() -> EngineInfo {
     let has_ru = voices.iter().any(|v| v.lang_short == "ru");
     let has_kk = voices.iter().any(|v| v.lang_short == "kk");
     let status_note = match (has_ru, has_kk) {
-        (true, true) => "Найден. Есть русский (ru) и казахский (kk, в статусе testing).".to_string(),
+        (true, true) => {
+            "Найден. Есть русский (ru) и казахский (kk, в статусе testing).".to_string()
+        }
         (true, false) => "Найден. Есть русский (ru); казахский (kk) отсутствует.".to_string(),
         (false, true) => "Найден. Есть казахский (kk); русский (ru) отсутствует.".to_string(),
         (false, false) => "Найден, но голоса ru/kk не обнаружены.".to_string(),
@@ -170,7 +172,11 @@ pub fn parse_voices_table(output: &str) -> Vec<VoiceInfo> {
             _ if v.lang_short == "en" => 4,
             _ => 5,
         };
-        (prio, v.lang_code.to_ascii_lowercase(), v.display_name.to_ascii_lowercase())
+        (
+            prio,
+            v.lang_code.to_ascii_lowercase(),
+            v.display_name.to_ascii_lowercase(),
+        )
     });
     voices
 }

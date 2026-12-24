@@ -1,12 +1,11 @@
 use nexoravoice_core::engines::{espeak, piper, rhvoice};
 use nexoravoice_core::{
     compute_waveform_buckets, detect_curl, detect_ffmpeg, download_piper_voice_with_curl,
-    encode_pcm16_processed, encode_pcm16_with_volume, estimate_duration_secs,
-    export_audio_atomic, fetch_catalog_with_curl, generate_sine_wav, load_config_from,
-    normalize_lang_short, parse_voices_catalog, parse_wav, pitch_shift_wsola,
-    reprocess_audio, resample_linear, sanitize_audio_filename, save_config_to, save_wav_atomic,
-    synthesize, AppConfig, DecodedWav, EngineKind, LanguageFilter, OutputFormat,
-    SynthesisRequest, TargetSampleRate, VoiceError,
+    encode_pcm16_processed, encode_pcm16_with_volume, estimate_duration_secs, export_audio_atomic,
+    fetch_catalog_with_curl, generate_sine_wav, load_config_from, normalize_lang_short,
+    parse_voices_catalog, parse_wav, pitch_shift_wsola, reprocess_audio, resample_linear,
+    sanitize_audio_filename, save_config_to, save_wav_atomic, synthesize, AppConfig, DecodedWav,
+    EngineKind, LanguageFilter, OutputFormat, SynthesisRequest, TargetSampleRate, VoiceError,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -54,8 +53,14 @@ fn wav_roundtrip_extra_chunks_and_corrupt_rejection() {
     assert_eq!(decoded_junk.samples.len(), decoded.samples.len());
 
     // Повреждённые и обрезанные файлы отклоняются с понятной ошибкой.
-    assert!(matches!(parse_wav(b"not a wav"), Err(VoiceError::InvalidWav(_))));
-    assert!(matches!(parse_wav(&raw[..20]), Err(VoiceError::InvalidWav(_))));
+    assert!(matches!(
+        parse_wav(b"not a wav"),
+        Err(VoiceError::InvalidWav(_))
+    ));
+    assert!(matches!(
+        parse_wav(&raw[..20]),
+        Err(VoiceError::InvalidWav(_))
+    ));
     assert!(matches!(
         parse_wav(&raw[..raw.len() - 10]),
         Err(VoiceError::InvalidWav(_))
@@ -269,7 +274,11 @@ fn peak_normalization_and_linear_resampling() {
     let quiet = generate_sine_wav(22050, 440.0, 0.2, 0.1);
     let decoded = parse_wav(&quiet).unwrap();
     let (_, stats_norm) = encode_pcm16_processed(&decoded, 1.0, true, None, 0.0, 40);
-    assert!((stats_norm.peak_dbfs - (-1.0)).abs() < 0.2, "got {} dBFS", stats_norm.peak_dbfs);
+    assert!(
+        (stats_norm.peak_dbfs - (-1.0)).abs() < 0.2,
+        "got {} dBFS",
+        stats_norm.peak_dbfs
+    );
     assert_eq!(stats_norm.clipped_samples, 0);
 
     // Тишина остаётся тишиной (не делится на ноль и не усиливает шум).
@@ -287,7 +296,9 @@ fn peak_normalization_and_linear_resampling() {
     let stereo = DecodedWav {
         sample_rate: 22050,
         channels: 2,
-        samples: (0..4410).map(|i| if i % 2 == 0 { 0.25 } else { -0.25 }).collect(),
+        samples: (0..4410)
+            .map(|i| if i % 2 == 0 { 0.25 } else { -0.25 })
+            .collect(),
     };
     let up = resample_linear(&stereo, 48000);
     assert_eq!(up.sample_rate, 48000);
@@ -350,7 +361,11 @@ fn piper_cli_protocol_via_mock_executable() {
     fs::set_permissions(&mock_bin, perms).unwrap();
 
     let voices = piper::scan_voices_in_dirs(std::slice::from_ref(&tmp.0));
-    let voice = voices.iter().find(|v| v.speaker_id == Some(1)).unwrap().clone();
+    let voice = voices
+        .iter()
+        .find(|v| v.speaker_id == Some(1))
+        .unwrap()
+        .clone();
     let req = SynthesisRequest {
         text: "Сәлем, Piper тексеруі!".to_string(),
         voice,
@@ -619,7 +634,10 @@ fn wsola_pitch_shift_preserves_duration_and_shifts_frequency() {
     let down = pitch_shift_wsola(&base, -5.0);
     assert_eq!(down.samples.len(), base.samples.len());
     let f_down = estimate_freq(&down);
-    assert!(f_down > 290.0 && f_down < 370.0, "expected ~330 Hz, got {f_down}");
+    assert!(
+        f_down > 290.0 && f_down < 370.0,
+        "expected ~330 Hz, got {f_down}"
+    );
 }
 
 #[cfg(unix)]
@@ -858,7 +876,11 @@ fn real_ffmpeg_compressed_export_flac_ogg_mp3_when_installed() {
     for fmt in [OutputFormat::Flac, OutputFormat::Ogg, OutputFormat::Mp3] {
         let out = tmp.0.join(format!("sample.{}", fmt.extension()));
         let bytes = export_audio_atomic(&out, &wav, fmt, false).expect("export compressed audio");
-        assert!(bytes > 1000, "too small {} output: {bytes}", fmt.extension());
+        assert!(
+            bytes > 1000,
+            "too small {} output: {bytes}",
+            fmt.extension()
+        );
         assert!(out.is_file());
         // Проверка защиты от перезаписи.
         assert!(matches!(
@@ -867,6 +889,10 @@ fn real_ffmpeg_compressed_export_flac_ogg_mp3_when_installed() {
         ));
         let overwritten = export_audio_atomic(&out, &wav, fmt, true).expect("overwrite export");
         assert!(overwritten > 1000);
-        eprintln!("OK ffmpeg export {}: {} bytes", fmt.extension().to_ascii_uppercase(), overwritten);
+        eprintln!(
+            "OK ffmpeg export {}: {} bytes",
+            fmt.extension().to_ascii_uppercase(),
+            overwritten
+        );
     }
 }

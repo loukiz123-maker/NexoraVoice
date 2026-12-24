@@ -134,7 +134,11 @@ pub fn scan_voices_in_dirs(dirs: &[PathBuf]) -> Vec<VoiceInfo> {
             "en" => 1,
             _ => 2,
         };
-        (prio, v.lang_short.clone(), v.display_name.to_ascii_lowercase())
+        (
+            prio,
+            v.lang_short.clone(),
+            v.display_name.to_ascii_lowercase(),
+        )
     });
     voices
 }
@@ -185,11 +189,10 @@ pub fn parse_voice_info(path: &Path) -> Option<VoiceInfo> {
         config_path: None,
         speaker_id: None,
         base_length_scale: None,
-        license_note: "Движок GPL-2.0; лицензия конкретного голоса определяется его пакетом RHVoice."
-            .to_string(),
-        status_note: Some(
-            "Поддержка казахского языка (kk) в RHVoice отсутствует.".to_string(),
-        ),
+        license_note:
+            "Движок GPL-2.0; лицензия конкретного голоса определяется его пакетом RHVoice."
+                .to_string(),
+        status_note: Some("Поддержка казахского языка (kk) в RHVoice отсутствует.".to_string()),
     })
 }
 

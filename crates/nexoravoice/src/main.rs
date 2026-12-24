@@ -65,7 +65,11 @@ fn run_check_engines() -> i32 {
 
     println!("NexoraVoice {APP_VERSION} — локальная диагностика (без сети)");
     for e in &engines {
-        let state = if e.installed { "установлен" } else { "не найден" };
+        let state = if e.installed {
+            "установлен"
+        } else {
+            "не найден"
+        };
         let ver = e.version.as_deref().unwrap_or("—");
         println!(
             "- {}: {state} | версия: {ver} | голосов: {} | {}",

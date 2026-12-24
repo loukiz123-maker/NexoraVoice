@@ -14,8 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// Официальный каталог и базовый URL из `OHF-Voice/piper1-gpl/src/piper_tts/download_voices.py`.
 pub const PIPER_VOICES_JSON_URL: &str =
     "https://huggingface.co/rhasspy/piper-voices/resolve/main/voices.json?download=true";
-pub const PIPER_RESOLVE_BASE_URL: &str =
-    "https://huggingface.co/rhasspy/piper-voices/resolve/main";
+pub const PIPER_RESOLVE_BASE_URL: &str = "https://huggingface.co/rhasspy/piper-voices/resolve/main";
 
 static DOWNLOAD_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -98,9 +97,11 @@ pub fn default_download_dir() -> VoiceResult<PathBuf> {
 
 pub fn parse_voices_catalog(json_bytes: &[u8]) -> VoiceResult<Vec<RemotePiperVoice>> {
     let map: BTreeMap<String, VoicesEntryJson> =
-        serde_json::from_slice(json_bytes).map_err(|e| VoiceError::Config(format!(
-            "Не удалось разобрать каталог моделей Piper (voices.json): {e}"
-        )))?;
+        serde_json::from_slice(json_bytes).map_err(|e| {
+            VoiceError::Config(format!(
+                "Не удалось разобрать каталог моделей Piper (voices.json): {e}"
+            ))
+        })?;
 
     let mut out = Vec::new();
     for (entry_key, entry) in map {
@@ -192,7 +193,9 @@ pub fn fetch_catalog_https(cancel: &AtomicBool) -> VoiceResult<Vec<RemotePiperVo
         });
     };
     if !PIPER_VOICES_JSON_URL.starts_with("https://") {
-        return Err(VoiceError::Config("Разрешён только защищённый протокол HTTPS.".to_string()));
+        return Err(VoiceError::Config(
+            "Разрешён только защищённый протокол HTTPS.".to_string(),
+        ));
     }
     fetch_catalog_with_curl(&curl, PIPER_VOICES_JSON_URL, cancel)
 }
@@ -241,7 +244,9 @@ pub fn download_piper_voice_https(
         });
     };
     if !PIPER_RESOLVE_BASE_URL.starts_with("https://") {
-        return Err(VoiceError::Config("Разрешён только защищённый протокол HTTPS.".to_string()));
+        return Err(VoiceError::Config(
+            "Разрешён только защищённый протокол HTTPS.".to_string(),
+        ));
     }
     download_piper_voice_with_curl(&curl, PIPER_RESOLVE_BASE_URL, voice, dest_dir, cancel)
 }
@@ -263,7 +268,9 @@ pub fn download_piper_voice_with_curl(
             .as_deref()
             .is_some_and(|p| p.contains(".."))
     {
-        return Err(VoiceError::Config("Небезопасный путь файла в каталоге моделей.".to_string()));
+        return Err(VoiceError::Config(
+            "Небезопасный путь файла в каталоге моделей.".to_string(),
+        ));
     }
 
     fs::create_dir_all(dest_dir).map_err(|e| VoiceError::Io {
@@ -276,7 +283,10 @@ pub fn download_piper_voice_with_curl(
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let seq = DOWNLOAD_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let staging = dest_dir.join(format!(".nexoravoice-dl-{}-{stamp}-{seq}", std::process::id()));
+    let staging = dest_dir.join(format!(
+        ".nexoravoice-dl-{}-{stamp}-{seq}",
+        std::process::id()
+    ));
     fs::create_dir_all(&staging).map_err(|e| VoiceError::Io {
         context: "Не удалось создать временную папку загрузки".to_string(),
         message: e.to_string(),
@@ -295,7 +305,10 @@ pub fn download_piper_voice_with_curl(
     let card_tmp = staging.join(&card_name);
 
     let result = (|| -> VoiceResult<PathBuf> {
-        let json_url = format!("{clean_base}/{}?download=true", voice.json_rel_path.trim_start_matches('/'));
+        let json_url = format!(
+            "{clean_base}/{}?download=true",
+            voice.json_rel_path.trim_start_matches('/')
+        );
         run_curl_to_file(curl, &json_url, &json_tmp, cancel, 120)?;
         let json_bytes = fs::read(&json_tmp).map_err(|e| VoiceError::Io {
             context: "Не удалось прочитать загруженный .onnx.json".to_string(),
@@ -303,18 +316,28 @@ pub fn download_piper_voice_with_curl(
         })?;
         // Проверяем, что загруженный конфиг — валидный JSON.
         let _: serde_json::Value = serde_json::from_slice(&json_bytes).map_err(|e| {
-            VoiceError::Config(format!("Загруженный файл конфигурации Piper повреждён: {e}"))
+            VoiceError::Config(format!(
+                "Загруженный файл конфигурации Piper повреждён: {e}"
+            ))
         })?;
 
-        let onnx_url = format!("{clean_base}/{}?download=true", voice.onnx_rel_path.trim_start_matches('/'));
+        let onnx_url = format!(
+            "{clean_base}/{}?download=true",
+            voice.onnx_rel_path.trim_start_matches('/')
+        );
         run_curl_to_file(curl, &onnx_url, &onnx_tmp, cancel, 900)?;
         let onnx_size = fs::metadata(&onnx_tmp).map(|m| m.len()).unwrap_or(0);
         if onnx_size == 0 {
-            return Err(VoiceError::Config("Загружен пустой файл модели .onnx.".to_string()));
+            return Err(VoiceError::Config(
+                "Загружен пустой файл модели .onnx.".to_string(),
+            ));
         }
 
         let has_card = if let Some(rel_card) = &voice.model_card_rel_path {
-            let card_url = format!("{clean_base}/{}?download=true", rel_card.trim_start_matches('/'));
+            let card_url = format!(
+                "{clean_base}/{}?download=true",
+                rel_card.trim_start_matches('/')
+            );
             run_curl_to_file(curl, &card_url, &card_tmp, cancel, 60).is_ok()
         } else {
             false

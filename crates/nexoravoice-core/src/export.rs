@@ -152,7 +152,10 @@ pub fn export_audio_with_ffmpeg(
 
     match format {
         OutputFormat::Flac => {
-            cmd.arg("-c:a").arg("flac").arg("-compression_level").arg("5");
+            cmd.arg("-c:a")
+                .arg("flac")
+                .arg("-compression_level")
+                .arg("5");
         }
         OutputFormat::Ogg => {
             cmd.arg("-c:a").arg("libvorbis").arg("-q:a").arg("5");

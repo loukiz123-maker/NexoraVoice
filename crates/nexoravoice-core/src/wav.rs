@@ -48,15 +48,16 @@ pub fn parse_wav(bytes: &[u8]) -> VoiceResult<DecodedWav> {
         // Некоторые потоковые генераторы (например, espeak-ng при выводе в stdout)
         // ставят 0xFFFF_FFFF в размере чанка; для обычных файлов проверяем границы.
         let avail = bytes.len().saturating_sub(pos);
-        let actual_size = if chunk_id == b"data" && chunk_size > avail && chunk_size == u32::MAX as usize {
-            avail
-        } else if chunk_size > avail {
-            return Err(VoiceError::InvalidWav(
-                "данные файла обрезаны или повреждены".to_string(),
-            ));
-        } else {
-            chunk_size
-        };
+        let actual_size =
+            if chunk_id == b"data" && chunk_size > avail && chunk_size == u32::MAX as usize {
+                avail
+            } else if chunk_size > avail {
+                return Err(VoiceError::InvalidWav(
+                    "данные файла обрезаны или повреждены".to_string(),
+                ));
+            } else {
+                chunk_size
+            };
         let chunk_data = &bytes[pos..pos + actual_size];
         // RIFF чанки выравнены по границе 2 байт.
         pos = pos.saturating_add(actual_size + (actual_size & 1));
@@ -85,15 +86,13 @@ pub fn parse_wav(bytes: &[u8]) -> VoiceResult<DecodedWav> {
         }
     }
 
-    let fmt = audio_format.ok_or_else(|| {
-        VoiceError::InvalidWav("отсутствует блок формата fmt".to_string())
-    })?;
+    let fmt = audio_format
+        .ok_or_else(|| VoiceError::InvalidWav("отсутствует блок формата fmt".to_string()))?;
     let ch = channels.unwrap_or(0);
     let sr = sample_rate.unwrap_or(0);
     let bps = bits_per_sample.unwrap_or(0);
-    let data = data_slice.ok_or_else(|| {
-        VoiceError::InvalidWav("отсутствует блок аудиоданных data".to_string())
-    })?;
+    let data = data_slice
+        .ok_or_else(|| VoiceError::InvalidWav("отсутствует блок аудиоданных data".to_string()))?;
 
     if ch == 0 || sr == 0 {
         return Err(VoiceError::InvalidWav(
@@ -145,7 +144,11 @@ pub fn parse_wav(bytes: &[u8]) -> VoiceResult<DecodedWav> {
                 .iter()
                 .map(|b| {
                     let v = f32::from_le_bytes(*b);
-                    if v.is_finite() { v } else { 0.0 }
+                    if v.is_finite() {
+                        v
+                    } else {
+                        0.0
+                    }
                 })
                 .collect::<Vec<f32>>()
         }
@@ -193,7 +196,9 @@ pub fn pitch_shift_wsola(decoded: &DecodedWav, semitones: f32) -> DecodedWav {
     }
 
     let factor = 2.0_f64.powf(st as f64 / 12.0);
-    let stretched_frames = ((src_frames as f64) * factor).round().max((win_len + 1) as f64) as usize;
+    let stretched_frames = ((src_frames as f64) * factor)
+        .round()
+        .max((win_len + 1) as f64) as usize;
     let syn_hop = win_len / 2;
     let search_rad = ((sr * 8) / 1000).clamp(24, 384) as isize;
     let ana_hop = syn_hop as f64 / factor;
@@ -247,7 +252,9 @@ pub fn pitch_shift_wsola(decoded: &DecodedWav, semitones: f32) -> DecodedWav {
             best
         };
 
-        let copy_len = win_len.min(stretched_frames - out_pos).min(src_frames - best_pos);
+        let copy_len = win_len
+            .min(stretched_frames - out_pos)
+            .min(src_frames - best_pos);
         for j in 0..copy_len {
             let w = window[j];
             let oi = out_pos + j;
@@ -397,11 +404,7 @@ pub fn encode_pcm16_processed(
         pcm_bytes.extend_from_slice(&q.to_le_bytes());
     }
 
-    let wav_bytes = build_pcm16_wav_header(
-        working.sample_rate,
-        working.channels,
-        pcm_bytes,
-    );
+    let wav_bytes = build_pcm16_wav_header(working.sample_rate, working.channels, pcm_bytes);
 
     let frames = (working.samples.len() as u64) / (working.channels.max(1) as u64);
     let duration_secs = frames as f32 / working.sample_rate.max(1) as f32;

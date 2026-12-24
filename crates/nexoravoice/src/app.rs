@@ -1,18 +1,17 @@
 use crate::theme::{
-    self, ACCENT, ACCENT_BG, ACCENT_EMERALD, BG_PANEL, BG_SURFACE, BG_SURFACE_HOVER,
-    BORDER_SUBTLE, DANGER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARNING,
+    self, ACCENT, ACCENT_BG, ACCENT_EMERALD, BG_PANEL, BG_SURFACE, BG_SURFACE_HOVER, BORDER_SUBTLE,
+    DANGER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARNING,
 };
 use crate::worker::{AfterSynthesis, WorkerEvent, WorkerPool};
 use eframe::egui::{
-    self, Align, Color32, ColorImage, CornerRadius, FontFamily, FontId, Key, Layout, Margin,
-    Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2,
+    self, Align, Color32, ColorImage, CornerRadius, FontFamily, FontId, Key, Layout, Margin, Pos2,
+    Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2,
 };
 use nexoravoice_core::{
-    default_download_dir, detect_curl, estimate_duration_secs, format_bytes_ru,
-    format_duration_ru, load_config, reprocess_audio, sanitize_audio_filename, save_config,
-    start_playback, AppConfig, EngineInfo, EngineKind, LanguageFilter, OutputFormat,
-    PlaybackHandle, PlayerInfo, RemotePiperVoice, SynthesisRequest, SynthesizedAudio,
-    TargetSampleRate, VoiceInfo,
+    default_download_dir, detect_curl, estimate_duration_secs, format_bytes_ru, format_duration_ru,
+    load_config, reprocess_audio, sanitize_audio_filename, save_config, start_playback, AppConfig,
+    EngineInfo, EngineKind, LanguageFilter, OutputFormat, PlaybackHandle, PlayerInfo,
+    RemotePiperVoice, SynthesisRequest, SynthesizedAudio, TargetSampleRate, VoiceInfo,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -21,7 +20,8 @@ use std::process::Command;
 
 const LOGO_PNG: &[u8] = include_bytes!("../../../assets/icons/nexoravoice-128.png");
 const MAX_TEXT_FILE_BYTES: u64 = 2 * 1024 * 1024;
-const SAMPLE_RU: &str = "Привет! Это локальная проверка озвучивания текста в NexoraVoice для NexoraStudio.";
+const SAMPLE_RU: &str =
+    "Привет! Это локальная проверка озвучивания текста в NexoraVoice для NexoraStudio.";
 const SAMPLE_KK: &str = "Сәлем! Бұл NexoraVoice бағдарламасында қазақ тілін жергілікті тексеру: Ә, Ғ, Қ, Ң, Ө, Ұ, Ү, Һ, І.";
 
 pub struct NexoraVoiceApp {
@@ -187,7 +187,9 @@ impl NexoraVoiceApp {
 
     fn current_synth_key(&self) -> Option<SynthKey> {
         let voice = self.current_voice()?;
-        Some(SynthKey::from_state(&self.text, voice, self.speed, self.pitch))
+        Some(SynthKey::from_state(
+            &self.text, voice, self.speed, self.pitch,
+        ))
     }
 
     fn reprocess_last_audio(&mut self) {
@@ -207,7 +209,12 @@ impl NexoraVoiceApp {
     }
 
     fn toggle_favorite(&mut self, voice_id: &str) {
-        if let Some(pos) = self.config.favorite_voices.iter().position(|id| id == voice_id) {
+        if let Some(pos) = self
+            .config
+            .favorite_voices
+            .iter()
+            .position(|id| id == voice_id)
+        {
             self.config.favorite_voices.remove(pos);
         } else {
             self.config.favorite_voices.push(voice_id.to_string());
@@ -290,7 +297,8 @@ impl NexoraVoiceApp {
             Ok((handle, kind)) => {
                 self.playback = Some(handle);
                 self.active_player_name = Some(kind.name().to_string());
-                self.status_message = Some((format!("Воспроизведение через {}...", kind.name()), false));
+                self.status_message =
+                    Some((format!("Воспроизведение через {}...", kind.name()), false));
             }
             Err(err) => {
                 self.set_error(err.to_string());
@@ -395,7 +403,8 @@ impl NexoraVoiceApp {
                 self.config_dirty = true;
                 self.persist_config_if_dirty();
             }
-            self.worker.discover_async(self.config.custom_piper_dirs.clone());
+            self.worker
+                .discover_async(self.config.custom_piper_dirs.clone());
         }
     }
 
@@ -455,13 +464,9 @@ impl NexoraVoiceApp {
                         self.set_error(
                             "Не найдено ни одного установленного локального голоса. Установите espeak-ng или Piper (см. «Справка / Установка»).",
                         );
-                    } else if self
-                        .status_message
-                        .as_ref()
-                        .is_some_and(|(msg, is_err)| {
-                            *is_err && msg.starts_with("Не найдено ни одного установленного")
-                        })
-                    {
+                    } else if self.status_message.as_ref().is_some_and(|(msg, is_err)| {
+                        *is_err && msg.starts_with("Не найдено ни одного установленного")
+                    }) {
                         self.status_message = None;
                     }
                 }
@@ -470,10 +475,13 @@ impl NexoraVoiceApp {
                     audio,
                     after,
                 } => {
-                    let submitted_key = self
-                        .active_synth_key
-                        .take()
-                        .and_then(|(id, key)| if id == job_id { Some(key) } else { None });
+                    let submitted_key = self.active_synth_key.take().and_then(|(id, key)| {
+                        if id == job_id {
+                            Some(key)
+                        } else {
+                            None
+                        }
+                    });
                     let bytes = audio.wav_bytes.clone();
                     let dur = audio.stats.duration_secs;
                     self.last_synth_key = submitted_key;
@@ -583,7 +591,8 @@ impl NexoraVoiceApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.show_info_modal && ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::F1))
+        if self.show_info_modal
+            && ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::F1))
         {
             self.show_info_modal = false;
             return;
@@ -644,9 +653,7 @@ impl NexoraVoiceApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if let Some(tex) = &self.logo_texture {
-                        ui.add(
-                            egui::Image::from_texture(tex).fit_to_exact_size(Vec2::splat(30.0)),
-                        );
+                        ui.add(egui::Image::from_texture(tex).fit_to_exact_size(Vec2::splat(30.0)));
                         ui.add_space(4.0);
                     }
                     ui.vertical(|ui| {
@@ -688,12 +695,14 @@ impl NexoraVoiceApp {
                         if ui
                             .add_enabled(
                                 !busy,
-                                egui::Button::new("Обновить голоса").min_size(Vec2::new(124.0, 30.0)),
+                                egui::Button::new("Обновить голоса")
+                                    .min_size(Vec2::new(124.0, 30.0)),
                             )
                             .on_hover_text("Повторно проверить установленные движки и модели")
                             .clicked()
                         {
-                            self.worker.discover_async(self.config.custom_piper_dirs.clone());
+                            self.worker
+                                .discover_async(self.config.custom_piper_dirs.clone());
                         }
                     });
                 });
@@ -734,10 +743,7 @@ impl NexoraVoiceApp {
                     );
                     if playing {
                         ui.separator();
-                        let pname = self
-                            .active_player_name
-                            .as_deref()
-                            .unwrap_or("плеер");
+                        let pname = self.active_player_name.as_deref().unwrap_or("плеер");
                         ui.label(
                             RichText::new(format!("● Воспроизведение ({pname})"))
                                 .size(11.5)
@@ -746,9 +752,11 @@ impl NexoraVoiceApp {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
-                            RichText::new("Без отправки в сеть • без сбора голоса • без клонирования")
-                                .size(11.0)
-                                .color(TEXT_MUTED),
+                            RichText::new(
+                                "Без отправки в сеть • без сбора голоса • без клонирования",
+                            )
+                            .size(11.0)
+                            .color(TEXT_MUTED),
                         );
                         if let Some(busy) = self.worker.busy_label() {
                             ui.separator();
@@ -844,11 +852,7 @@ impl NexoraVoiceApp {
                                 .color(TEXT_SECONDARY),
                         );
                         if !eng.installed {
-                            ui.label(
-                                RichText::new(eng.install_hint)
-                                    .size(11.0)
-                                    .color(WARNING),
-                            );
+                            ui.label(RichText::new(eng.install_hint).size(11.0).color(WARNING));
                         }
                     });
                 ui.add_space(4.0);
@@ -1033,34 +1037,37 @@ impl NexoraVoiceApp {
             })
             .collect();
 
-        section_card(ui, "Доступные установленные голоса", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for f in filters {
-                    let selected = self.lang_filter == f;
-                    if ui
-                        .add(egui::Button::selectable(selected, f.label_ru()))
-                        .clicked()
-                    {
-                        self.lang_filter = f;
+        section_card(
+            ui,
+            "Доступные установленные голоса",
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for f in filters {
+                        let selected = self.lang_filter == f;
+                        if ui
+                            .add(egui::Button::selectable(selected, f.label_ru()))
+                            .clicked()
+                        {
+                            self.lang_filter = f;
+                        }
                     }
-                }
-            });
+                });
 
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.voice_search)
-                        .hint_text("Поиск по имени, языку или движку...")
-                        .desired_width((ui.available_width() - 108.0).max(80.0)),
-                );
-                ui.checkbox(&mut self.favorites_only, "Избранные");
-            });
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.voice_search)
+                            .hint_text("Поиск по имени, языку или движку...")
+                            .desired_width((ui.available_width() - 108.0).max(80.0)),
+                    );
+                    ui.checkbox(&mut self.favorites_only, "Избранные");
+                });
 
-            ui.add_space(4.0);
-            if filtered_ids.is_empty() {
-                let msg = if self.favorites_only {
-                    "В избранных пока нет голосов по текущему фильтру. Нажмите звёздочку рядом с нужным голосом."
-                } else {
-                    match &self.lang_filter {
+                ui.add_space(4.0);
+                if filtered_ids.is_empty() {
+                    let msg = if self.favorites_only {
+                        "В избранных пока нет голосов по текущему фильтру. Нажмите звёздочку рядом с нужным голосом."
+                    } else {
+                        match &self.lang_filter {
                         LanguageFilter::Kazakh => {
                             "Установленных голосов для казахского языка (kk) сейчас нет. Для быстрого офлайн-синтеза установите espeak-ng (там kk помечен как testing), либо добавьте локальную модель Piper kk_KZ (.onnx + .onnx.json)."
                         }
@@ -1071,141 +1078,157 @@ impl NexoraVoiceApp {
                             "По текущему фильтру установленных голосов не найдено. Показываются только реально присутствующие в системе голоса."
                         }
                     }
-                };
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(44, 34, 18))
-                    .stroke(Stroke::new(1.0, WARNING))
-                    .corner_radius(CornerRadius::same(7))
-                    .inner_margin(Margin::same(8))
+                    };
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(44, 34, 18))
+                        .stroke(Stroke::new(1.0, WARNING))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(msg).size(11.5).color(WARNING));
+                        });
+                    return;
+                }
+
+                let mut clicked_id = None;
+                let mut toggle_fav_id = None;
+                ScrollArea::vertical()
+                    .id_salt("voices_list")
+                    .max_height(210.0)
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        ui.label(RichText::new(msg).size(11.5).color(WARNING));
-                    });
-                return;
-            }
-
-            let mut clicked_id = None;
-            let mut toggle_fav_id = None;
-            ScrollArea::vertical()
-                .id_salt("voices_list")
-                .max_height(210.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    for (id, name, meta, lang_short, is_fav) in &filtered_ids {
-                        let is_sel = self.selected_voice_id.as_deref() == Some(id.as_str());
-                        let fill = if is_sel { ACCENT_BG } else { BG_SURFACE };
-                        let stroke = if is_sel { ACCENT } else { BORDER_SUBTLE };
-                        let resp = egui::Frame::new()
-                            .fill(fill)
-                            .stroke(Stroke::new(1.0, stroke))
-                            .corner_radius(CornerRadius::same(7))
-                            .inner_margin(Margin::symmetric(8, 6))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(name)
-                                            .size(12.5)
-                                            .color(if is_sel { Color32::WHITE } else { TEXT_PRIMARY }),
-                                    );
-                                    if lang_short == "kk" {
-                                        ui.label(RichText::new("KZ").size(10.5).color(ACCENT));
-                                    } else if lang_short == "ru" {
-                                        ui.label(
-                                            RichText::new("RU").size(10.5).color(ACCENT_EMERALD),
-                                        );
-                                    }
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        let star = if *is_fav { "★" } else { "☆" };
-                                        let star_col = if *is_fav { WARNING } else { TEXT_MUTED };
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(star).size(13.0).color(star_col),
-                                                )
-                                                .small(),
-                                            )
-                                            .on_hover_text(if *is_fav {
-                                                "Убрать из избранных"
-                                            } else {
-                                                "Добавить в избранные"
-                                            })
-                                            .clicked()
-                                        {
-                                            toggle_fav_id = Some(id.clone());
+                        for (id, name, meta, lang_short, is_fav) in &filtered_ids {
+                            let is_sel = self.selected_voice_id.as_deref() == Some(id.as_str());
+                            let fill = if is_sel { ACCENT_BG } else { BG_SURFACE };
+                            let stroke = if is_sel { ACCENT } else { BORDER_SUBTLE };
+                            let resp = egui::Frame::new()
+                                .fill(fill)
+                                .stroke(Stroke::new(1.0, stroke))
+                                .corner_radius(CornerRadius::same(7))
+                                .inner_margin(Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(name).size(12.5).color(if is_sel {
+                                            Color32::WHITE
+                                        } else {
+                                            TEXT_PRIMARY
+                                        }));
+                                        if lang_short == "kk" {
+                                            ui.label(RichText::new("KZ").size(10.5).color(ACCENT));
+                                        } else if lang_short == "ru" {
+                                            ui.label(
+                                                RichText::new("RU")
+                                                    .size(10.5)
+                                                    .color(ACCENT_EMERALD),
+                                            );
                                         }
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                let star = if *is_fav { "★" } else { "☆" };
+                                                let star_col =
+                                                    if *is_fav { WARNING } else { TEXT_MUTED };
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new(star)
+                                                                .size(13.0)
+                                                                .color(star_col),
+                                                        )
+                                                        .small(),
+                                                    )
+                                                    .on_hover_text(if *is_fav {
+                                                        "Убрать из избранных"
+                                                    } else {
+                                                        "Добавить в избранные"
+                                                    })
+                                                    .clicked()
+                                                {
+                                                    toggle_fav_id = Some(id.clone());
+                                                }
+                                            },
+                                        );
                                     });
-                                });
-                                ui.label(RichText::new(meta).size(11.0).color(TEXT_MUTED));
-                            })
-                            .response
-                            .interact(Sense::click());
-                        if resp.clicked() && toggle_fav_id.is_none() {
-                            clicked_id = Some(id.clone());
+                                    ui.label(RichText::new(meta).size(11.0).color(TEXT_MUTED));
+                                })
+                                .response
+                                .interact(Sense::click());
+                            if resp.clicked() && toggle_fav_id.is_none() {
+                                clicked_id = Some(id.clone());
+                            }
+                            if resp.hovered() && !is_sel {
+                                ui.painter().rect_stroke(
+                                    resp.rect,
+                                    CornerRadius::same(7),
+                                    Stroke::new(1.0, BG_SURFACE_HOVER),
+                                    StrokeKind::Inside,
+                                );
+                            }
+                            ui.add_space(3.0);
                         }
-                        if resp.hovered() && !is_sel {
-                            ui.painter().rect_stroke(
-                                resp.rect,
-                                CornerRadius::same(7),
-                                Stroke::new(1.0, BG_SURFACE_HOVER),
-                                StrokeKind::Inside,
-                            );
-                        }
-                        ui.add_space(3.0);
-                    }
-                });
+                    });
 
-            if let Some(id) = toggle_fav_id {
-                self.toggle_favorite(&id);
-            }
-            if let Some(id) = clicked_id {
-                self.selected_voice_id = Some(id);
-                self.config_dirty = true;
-                self.persist_config_if_dirty();
-            }
-        });
+                if let Some(id) = toggle_fav_id {
+                    self.toggle_favorite(&id);
+                }
+                if let Some(id) = clicked_id {
+                    self.selected_voice_id = Some(id);
+                    self.config_dirty = true;
+                    self.persist_config_if_dirty();
+                }
+            },
+        );
     }
 
     fn draw_selected_voice_info_card(&self, ui: &mut egui::Ui) {
-        section_card(ui, "Сведения о выбранном голосе", |ui| {
-            let Some(v) = self.current_voice() else {
+        section_card(
+            ui,
+            "Сведения о выбранном голосе",
+            |ui| {
+                let Some(v) = self.current_voice() else {
+                    ui.label(
+                        RichText::new("Голос не выбран.")
+                            .size(12.0)
+                            .color(TEXT_MUTED),
+                    );
+                    return;
+                };
                 ui.label(
-                    RichText::new("Голос не выбран.")
-                        .size(12.0)
+                    RichText::new(v.list_label())
+                        .font(FontId::new(12.5, FontFamily::Name("bold".into())))
+                        .color(TEXT_PRIMARY),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "Движок: {} (работает локально)",
+                        v.engine.display_name()
+                    ))
+                    .size(11.5)
+                    .color(TEXT_SECONDARY),
+                );
+                ui.label(
+                    RichText::new(format!("Тип звучания: {}", v.quality_label))
+                        .size(11.5)
+                        .color(TEXT_SECONDARY),
+                );
+                ui.label(
+                    RichText::new(v.engine.quality_note_ru())
+                        .size(11.0)
                         .color(TEXT_MUTED),
                 );
-                return;
-            };
-            ui.label(
-                RichText::new(v.list_label())
-                    .font(FontId::new(12.5, FontFamily::Name("bold".into())))
-                    .color(TEXT_PRIMARY),
-            );
-            ui.label(
-                RichText::new(format!("Движок: {} (работает локально)", v.engine.display_name()))
-                    .size(11.5)
-                    .color(TEXT_SECONDARY),
-            );
-            ui.label(
-                RichText::new(format!("Тип звучания: {}", v.quality_label))
-                    .size(11.5)
-                    .color(TEXT_SECONDARY),
-            );
-            ui.label(
-                RichText::new(v.engine.quality_note_ru())
-                    .size(11.0)
-                    .color(TEXT_MUTED),
-            );
-            if let Some(note) = &v.status_note {
+                if let Some(note) = &v.status_note {
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(note).size(11.0).color(WARNING));
+                }
                 ui.add_space(2.0);
-                ui.label(RichText::new(note).size(11.0).color(WARNING));
-            }
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(format!("Лицензия: {}", v.license_note))
-                    .size(11.0)
-                    .color(TEXT_SECONDARY),
-            );
-        });
+                ui.label(
+                    RichText::new(format!("Лицензия: {}", v.license_note))
+                        .size(11.0)
+                        .color(TEXT_SECONDARY),
+                );
+            },
+        );
     }
 
     fn draw_custom_piper_dirs_card(&mut self, ui: &mut egui::Ui) {
@@ -1462,18 +1485,19 @@ impl NexoraVoiceApp {
                     );
                     if let Some(audio) = &self.last_audio {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let is_stale = self.current_synth_key().as_ref() != self.last_synth_key.as_ref();
+                            let is_stale =
+                                self.current_synth_key().as_ref() != self.last_synth_key.as_ref();
                             if is_stale {
                                 ui.label(
-                                    RichText::new("Текст/голос/скорость изменились — при запуске обновится")
-                                        .size(11.0)
-                                        .color(WARNING),
+                                    RichText::new(
+                                        "Текст/голос/скорость изменились — при запуске обновится",
+                                    )
+                                    .size(11.0)
+                                    .color(WARNING),
                                 );
                             } else {
                                 ui.label(
-                                    RichText::new("Актуально")
-                                        .size(11.0)
-                                        .color(ACCENT_EMERALD),
+                                    RichText::new("Актуально").size(11.0).color(ACCENT_EMERALD),
                                 );
                             }
                             ui.separator();
@@ -1506,7 +1530,10 @@ impl NexoraVoiceApp {
                 );
                 let mid_y = rect.center().y;
                 painter.line_segment(
-                    [Pos2::new(rect.left() + 8.0, mid_y), Pos2::new(rect.right() - 8.0, mid_y)],
+                    [
+                        Pos2::new(rect.left() + 8.0, mid_y),
+                        Pos2::new(rect.right() - 8.0, mid_y),
+                    ],
                     Stroke::new(1.0, Color32::from_rgb(30, 42, 54)),
                 );
 

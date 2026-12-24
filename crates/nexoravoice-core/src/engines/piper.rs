@@ -142,7 +142,9 @@ pub fn probe_engine(custom_dirs: &[PathBuf]) -> EngineInfo {
         "Движок найден, но локальные модели .onnx + .onnx.json не обнаружены.".to_string()
     } else {
         match (has_ru, has_kk) {
-            (true, true) => "Найден. Установлены модели для русского (ru) и казахского (kk).".to_string(),
+            (true, true) => {
+                "Найден. Установлены модели для русского (ru) и казахского (kk).".to_string()
+            }
             (true, false) => "Найден. Есть модели ru; модели kk не установлены.".to_string(),
             (false, true) => "Найден. Есть модели kk; модели ru не установлены.".to_string(),
             (false, false) => "Найден, но модели для ru/kk не установлены.".to_string(),
@@ -281,7 +283,10 @@ struct PiperInferenceJson {
 
 fn parse_piper_model(model_path: &Path, config_path: &Path) -> VoiceResult<Vec<VoiceInfo>> {
     let raw = fs::read(config_path).map_err(|e| VoiceError::Io {
-        context: format!("Не удалось прочитать конфиг модели {}", config_path.display()),
+        context: format!(
+            "Не удалось прочитать конфиг модели {}",
+            config_path.display()
+        ),
         message: e.to_string(),
     })?;
     let cfg: PiperConfigJson = serde_json::from_slice(&raw).map_err(|e| VoiceError::Io {
@@ -320,7 +325,10 @@ fn parse_piper_model(model_path: &Path, config_path: &Path) -> VoiceResult<Vec<V
         .or(cfg.language.name_english)
         .map(|l| format!("Язык модели: {l}. Проверяйте лицензию MODEL_CARD перед коммерческим использованием."));
 
-    let base_length_scale = cfg.inference.length_scale.filter(|v| v.is_finite() && *v > 0.1);
+    let base_length_scale = cfg
+        .inference
+        .length_scale
+        .filter(|v| v.is_finite() && *v > 0.1);
 
     let mut out = Vec::new();
     if cfg.num_speakers > 1 && !cfg.speaker_id_map.is_empty() {
@@ -392,7 +400,10 @@ fn read_model_card_license(model_path: &Path) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or("");
     let parent = model_path.parent();
-    let mut candidates = vec![PathBuf::from(format!("{}.MODEL_CARD", model_path.display()))];
+    let mut candidates = vec![PathBuf::from(format!(
+        "{}.MODEL_CARD",
+        model_path.display()
+    ))];
     if let Some(dir) = parent {
         if !stem.is_empty() {
             candidates.push(dir.join(format!("{stem}.MODEL_CARD")));
