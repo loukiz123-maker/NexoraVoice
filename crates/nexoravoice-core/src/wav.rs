@@ -33,6 +33,7 @@ pub fn parse_wav(bytes: &[u8]) -> VoiceResult<DecodedWav> {
     let mut channels: Option<u16> = None;
     let mut sample_rate: Option<u32> = None;
     let mut bits_per_sample: Option<u16> = None;
+    let mut sub_format: Option<u16> = None;
     let mut data_slice: Option<&[u8]> = None;
 
     while pos + 8 <= bytes.len() {
@@ -78,6 +79,10 @@ pub fn parse_wav(bytes: &[u8]) -> VoiceResult<DecodedWav> {
                     chunk_data[7],
                 ]));
                 bits_per_sample = Some(u16::from_le_bytes([chunk_data[14], chunk_data[15]]));
+                // WAVE_FORMAT_EXTENSIBLE (0xFFFE): настоящий формат — первые два байта SubFormat (смещение 24).
+                if chunk_data.len() >= 26 {
+                    sub_format = Some(u16::from_le_bytes([chunk_data[24], chunk_data[25]]));
+                }
             }
             b"data" => {
                 data_slice = Some(chunk_data);
@@ -88,6 +93,11 @@ pub fn parse_wav(bytes: &[u8]) -> VoiceResult<DecodedWav> {
 
     let fmt = audio_format
         .ok_or_else(|| VoiceError::InvalidWav("отсутствует блок формата fmt".to_string()))?;
+    let fmt = if fmt == 0xFFFE {
+        sub_format.unwrap_or(fmt)
+    } else {
+        fmt
+    };
     let ch = channels.unwrap_or(0);
     let sr = sample_rate.unwrap_or(0);
     let bps = bits_per_sample.unwrap_or(0);

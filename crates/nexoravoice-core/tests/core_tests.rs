@@ -1435,3 +1435,43 @@ fn journal_truncates_very_long_details() {
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.chars().count() < 2100, "entry is truncated");
 }
+
+#[test]
+fn parse_wav_accepts_extensible_pcm() {
+    // WAVE_FORMAT_EXTENSIBLE (0xFFFE) с субформатом PCM: обычные 16-bit отсчёты должны читаться.
+    let samples: [i16; 4] = [0, 16384, -16384, 32767];
+    let mut data = Vec::new();
+    for s in samples {
+        data.extend_from_slice(&s.to_le_bytes());
+    }
+    let mut fmt = Vec::new();
+    fmt.extend_from_slice(&0xFFFEu16.to_le_bytes());
+    fmt.extend_from_slice(&1u16.to_le_bytes());
+    fmt.extend_from_slice(&8000u32.to_le_bytes());
+    fmt.extend_from_slice(&16000u32.to_le_bytes());
+    fmt.extend_from_slice(&2u16.to_le_bytes());
+    fmt.extend_from_slice(&16u16.to_le_bytes());
+    fmt.extend_from_slice(&22u16.to_le_bytes());
+    fmt.extend_from_slice(&16u16.to_le_bytes());
+    fmt.extend_from_slice(&4u32.to_le_bytes());
+    fmt.extend_from_slice(&1u16.to_le_bytes());
+    fmt.extend_from_slice(&[
+        0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
+    ]);
+    let mut body = Vec::new();
+    body.extend_from_slice(b"WAVE");
+    body.extend_from_slice(b"fmt ");
+    body.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
+    body.extend_from_slice(&fmt);
+    body.extend_from_slice(b"data");
+    body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    body.extend_from_slice(&data);
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    wav.extend_from_slice(&body);
+
+    let decoded = parse_wav(&wav).unwrap();
+    assert_eq!(decoded.samples.len(), 4);
+    assert!((decoded.samples[1] - 0.5).abs() < 1e-4);
+}
